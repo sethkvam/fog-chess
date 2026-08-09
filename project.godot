@@ -1,0 +1,27 @@
+[application]
+
+config/name="Fog Chess"
+run/main_scene="res://scenes/main.tscn"
+config/features=PackedStringArray("4.3", "GL Compatibility")
+
+[display]
+
+window/size/viewport_width=1440
+window/size/viewport_height=900
+window/size/window_width_override=1280
+window/size/window_height_override=800
+window/stretch/mode="canvas_items"
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+environment/defaults/default_clear_color=Color(0.025, 0.035, 0.055, 1)
+
+[input]
+
+camera_orbit_left={"deadzone": 0.5, "events": [Object(InputEventKey,"physical_keycode":81)]}
+camera_orbit_right={"deadzone": 0.5, "events": [Object(InputEventKey,"physical_keycode":69)]}
+camera_flip={"deadzone": 0.5, "events": [Object(InputEventKey,"physical_keycode":70)]}
+ui_cancel={"deadzone": 0.5, "events": [Object(InputEventKey,"physical_keycode":4194305)]}
+
