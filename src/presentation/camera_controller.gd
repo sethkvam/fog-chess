@@ -6,11 +6,16 @@ var distance := 12.5
 var elevation := 8.8
 var dragging := false
 var reduced_motion := false
+var view_color := "w"
 
 
 func setup() -> Camera3D:
 	camera = Camera3D.new()
 	camera.fov = 42.0
+	# Reserve the right side of the viewport for the persistent match rail.
+	# Camera3D's projection offset keeps every file visible without changing the
+	# board geometry or player-relative rotation.
+	camera.h_offset = 1.5
 	add_child(camera)
 	camera.position = Vector3(0, elevation, -distance)
 	camera.look_at(Vector3.ZERO, Vector3.UP)
@@ -41,6 +46,13 @@ func flip_board() -> void:
 	else:
 		var tween := create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
 		tween.tween_property(self, "rotation:y", rotation.y + PI, 0.45)
+
+
+func orient_for_color(color: String) -> void:
+	if color not in ["w", "b"] or color == view_color:
+		return
+	view_color = color
+	flip_board()
 
 
 func _zoom(amount: float) -> void:

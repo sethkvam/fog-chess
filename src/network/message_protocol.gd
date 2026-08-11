@@ -28,8 +28,11 @@ static func decode(packet: String) -> Dictionary:
 static func validate(message: Dictionary) -> Dictionary:
 	if int(message.get("v", 0)) != VERSION:
 		return {"ok": false, "code": "version"}
-	if str(message.get("type", "")) not in ACTION_TYPES:
+	var type := str(message.get("type", ""))
+	if type not in ACTION_TYPES:
 		return {"ok": false, "code": "type"}
+	if type != "hello" and str(message.get("match_id", "")).is_empty():
+		return {"ok": false, "code": "match_id"}
 	if int(message.get("sequence", -1)) < 0:
 		return {"ok": false, "code": "sequence"}
 	if not message.get("payload", {}) is Dictionary:
@@ -37,4 +40,3 @@ static func validate(message: Dictionary) -> Dictionary:
 	if str(message.get("action_id", "")).is_empty():
 		return {"ok": false, "code": "action_id"}
 	return {"ok": true, "code": "ok"}
-

@@ -8,6 +8,7 @@ signal join_requested(lobby_id: int)
 var steam: Object
 var lobby_id := 0
 var initialized := false
+var leave_requested := false
 
 
 func _process(_delta: float) -> void:
@@ -34,11 +35,20 @@ func initialize(app_id := 480) -> Dictionary:
 
 
 func create_private_lobby() -> void:
+	leave_requested = false
 	steam.call("createLobby", 0, 2)
 
 
 func join_lobby(requested_lobby_id: int) -> void:
+	leave_requested = false
 	steam.call("joinLobby", requested_lobby_id)
+
+
+## Explicitly leaves the active lobby, or cancels a pending create/join request.
+## Repeated calls are safe and result in at most one Steam leaveLobby call.
+func leave_lobby() -> void:
+	leave_requested = true
+	_leave_active_lobby()
 
 
 func invite_friend() -> bool:
@@ -64,15 +74,20 @@ func create_client_peer() -> Dictionary:
 func _on_lobby_created(status: int, created_lobby_id: int) -> void:
 	if status == 1:
 		lobby_id = created_lobby_id
-		steam.call("setLobbyJoinable", lobby_id, true)
-		steam.call("setLobbyData", lobby_id, "game", "fog_chess")
-		steam.call("setLobbyData", lobby_id, "version", "1")
+		if leave_requested:
+			_leave_active_lobby()
+		else:
+			steam.call("setLobbyJoinable", lobby_id, true)
+			steam.call("setLobbyData", lobby_id, "game", "fog_chess")
+			steam.call("setLobbyData", lobby_id, "version", "1")
 	lobby_created.emit(status, created_lobby_id)
 
 
 func _on_lobby_joined(joined_lobby_id: int, _permissions: int, _locked: bool, response: int) -> void:
 	if response == 1:
 		lobby_id = joined_lobby_id
+		if leave_requested:
+			_leave_active_lobby()
 	lobby_joined.emit(joined_lobby_id, response)
 
 
@@ -84,3 +99,8 @@ func _connect_signal(signal_name: StringName, callable: Callable) -> void:
 	if steam.has_signal(signal_name) and not steam.is_connected(signal_name, callable):
 		steam.connect(signal_name, callable)
 
+
+func _leave_active_lobby() -> void:
+	if steam != null and lobby_id != 0:
+		steam.call("leaveLobby", lobby_id)
+	lobby_id = 0

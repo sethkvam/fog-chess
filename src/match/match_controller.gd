@@ -50,7 +50,7 @@ func handle_action(player_id: String, message: Dictionary) -> Dictionary:
 	if int(message.get("v", 0)) != 1:
 		return _error("version", "Request rejected")
 	var supplied_match := str(message.get("match_id", ""))
-	if not supplied_match.is_empty() and supplied_match != match_id:
+	if supplied_match != match_id:
 		return _error("match", "Request rejected")
 	var sequence := int(message.get("sequence", -1))
 	var last := int(last_sequence[player_id])

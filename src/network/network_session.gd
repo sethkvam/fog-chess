@@ -134,11 +134,40 @@ func invite_friend() -> void:
 		notice.emit("Create or join a Steam lobby first.")
 
 
+## Explicitly leaves the current match and returns this session to its idle state.
+## This is the only session operation that leaves an active Steam lobby.
+func leave_match() -> void:
+	# Change modes before closing the peer so any queued disconnect callbacks are
+	# treated as teardown noise rather than as an opponent disconnect.
+	mode = "idle"
+	auto_ready = false
+	ready_sent = false
+	if steam_adapter != null:
+		steam_adapter.leave_lobby()
+	_close_peer()
+
+	local_player_id = ""
+	current_view = {}
+	local_sequences = {HOST_ID: 0, GUEST_ID: 0}
+	peer_to_player = {}
+	player_to_peer = {}
+	clock_broadcast_accumulator = 0.0
+	steam_peer = null
+	steam_lobby_id = 0
+	controller = preload("res://src/match/match_controller.gd").new()
+
+	view_updated.emit(current_view)
+	lobby_changed.emit("Not in a match")
+
+
 func send_action(type: String, payload: Dictionary = {}) -> void:
 	if mode == "hotseat":
 		if type == "rematch":
 			_send_local_for(HOST_ID, type, payload)
 			_send_local_for(GUEST_ID, type, payload)
+			if controller.phase == "lobby":
+				_send_local_for(HOST_ID, "ready")
+				_send_local_for(GUEST_ID, "ready")
 			_emit_hotseat_view()
 			return
 		var actor := controller.player_for_color(controller.board_state.turn) if type == "move" else local_player_id
@@ -200,6 +229,8 @@ func _server_action(packet_json: String) -> void:
 
 @rpc("authority", "call_remote", "reliable")
 func _receive_view(packet_json: String) -> void:
+	if mode not in ["enet_client", "steam_client"]:
+		return
 	var parsed = JSON.parse_string(packet_json)
 	if not parsed is Dictionary:
 		return
@@ -212,11 +243,15 @@ func _receive_view(packet_json: String) -> void:
 
 @rpc("authority", "call_remote", "reliable")
 func _receive_resume(last_accepted_sequence: int, _match_id: String) -> void:
+	if mode not in ["enet_client", "steam_client"]:
+		return
 	local_sequences[GUEST_ID] = last_accepted_sequence
 
 
 @rpc("authority", "call_remote", "reliable")
 func _receive_notice(message: String) -> void:
+	if mode not in ["enet_client", "steam_client"]:
+		return
 	notice.emit(message)
 
 
@@ -235,19 +270,24 @@ func _send_view_to(player_id: String) -> void:
 		return
 	var transport_id := int(player_to_peer[player_id])
 	var view := controller.view_for(player_id)
+	view.can_invite = false
 	_receive_view.rpc_id(transport_id, JSON.stringify(view))
 
 
 func _emit_host_view() -> void:
 	current_view = controller.view_for(HOST_ID)
+	current_view.can_invite = mode == "steam_host"
 	view_updated.emit(current_view)
 
 
 func _emit_hotseat_view() -> void:
 	var active_player := controller.player_for_color(controller.board_state.turn)
+	if controller.phase == "active" and not controller.draw_offer.is_empty():
+		active_player = GUEST_ID if controller.draw_offer == HOST_ID else HOST_ID
 	if controller.phase == "ended":
 		active_player = local_player_id
 	current_view = controller.view_for(active_player)
+	current_view.can_invite = false
 	local_player_id = active_player
 	view_updated.emit(current_view)
 
@@ -267,16 +307,22 @@ func _on_peer_disconnected(peer_id: int) -> void:
 
 
 func _on_connected_to_server() -> void:
+	if mode not in ["enet_client", "steam_client"]:
+		return
 	lobby_changed.emit("Connected · awaiting ready")
 	var hello := protocol.action("hello", "", 0, {"token": GUEST_ID})
 	_server_action.rpc_id(1, protocol.encode(hello))
 
 
 func _on_connection_failed() -> void:
+	if mode not in ["enet_client", "steam_client_pending", "steam_client"]:
+		return
 	notice.emit("Connection failed.")
 
 
 func _on_server_disconnected() -> void:
+	if mode not in ["enet_client", "steam_client"]:
+		return
 	current_view.phase = "ended"
 	current_view.result = {"type": "aborted", "winner": "", "reason": "host_disconnect"}
 	view_updated.emit(current_view)
@@ -284,6 +330,8 @@ func _on_server_disconnected() -> void:
 
 
 func _on_steam_lobby_created(connect_status: int, lobby_id: int) -> void:
+	if mode != "steam_host_pending":
+		return
 	if connect_status != 1:
 		notice.emit("Steam could not create the lobby.")
 		return

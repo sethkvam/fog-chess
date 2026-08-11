@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-DEFAULT_GODOT="/Applications/Godot.app/Contents/MacOS/Godot"
-if [[ ! -x "$DEFAULT_GODOT" && -x "/Applications/Godot_mono.app/Contents/MacOS/Godot" ]]; then
-	DEFAULT_GODOT="/Applications/Godot_mono.app/Contents/MacOS/Godot"
-fi
-GODOT_BIN="${GODOT_BIN:-$DEFAULT_GODOT}"
+source "$(cd "$(dirname "$0")" && pwd)/godot_env.sh"
 "$GODOT_BIN" --headless --log-file /private/tmp/fog-chess-tests.log \
-	--path "$(cd "$(dirname "$0")/.." && pwd)" --script res://tests/test_runner.gd
+	--path "$PROJECT_DIR" --script res://tests/test_runner.gd
+if rg -q "SCRIPT ERROR|Parse Error|Compile Error" /private/tmp/fog-chess-tests.log; then
+	rg "SCRIPT ERROR|Parse Error|Compile Error" /private/tmp/fog-chess-tests.log
+	exit 1
+fi
+rg -q "^PASS: [0-9]+ assertions$" /private/tmp/fog-chess-tests.log

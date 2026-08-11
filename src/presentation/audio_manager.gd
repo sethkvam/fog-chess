@@ -23,6 +23,17 @@ func play_move() -> void:
 	player.play()
 
 
+func _exit_tree() -> void:
+	# Release an in-flight generated tone before the audio node is torn down.
+	# This keeps short-lived harnesses and scene transitions from retaining the
+	# playback resource until engine shutdown.
+	if is_instance_valid(player):
+		player.stop()
+		player.stream = null
+	ui_tone = null
+	move_tone = null
+
+
 func _make_tone(frequency: float, duration: float, volume: float) -> AudioStreamWAV:
 	var rate := 22050
 	var sample_count := int(rate * duration)

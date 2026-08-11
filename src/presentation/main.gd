@@ -21,6 +21,7 @@ var audio
 var observed_history_size := 0
 var last_board_signature := ""
 var move_pending := false
+var last_view_color := ""
 
 
 func _ready() -> void:
@@ -34,6 +35,7 @@ func _ready() -> void:
 	board_view.square_pressed.connect(_on_square_pressed)
 	board_view.square_clicked.connect(_on_square_clicked)
 	board_view.piece_dropped.connect(_on_piece_dropped)
+	board_view.keyboard_focus_changed.connect(_on_board_keyboard_focus_changed)
 	filtered = FilteredViewScript.new()
 	audio = AudioScript.new()
 	add_child(audio)
@@ -77,9 +79,11 @@ func _create_environment() -> void:
 
 func _connect_hud() -> void:
 	hud.play_local.connect(func(options: Dictionary):
+		last_view_color = ""
 		session.start_hotseat(options)
 	)
 	hud.host_local.connect(func(options: Dictionary):
+		last_view_color = ""
 		var response: Dictionary = session.host_local_pair(options)
 		if response.ok:
 			hud.enter_game()
@@ -87,6 +91,7 @@ func _connect_hud() -> void:
 			hud.show_notice(response.error)
 	)
 	hud.join_local.connect(func():
+		last_view_color = ""
 		var response: Dictionary = session.join_local_pair()
 		if response.ok:
 			hud.enter_game()
@@ -94,6 +99,7 @@ func _connect_hud() -> void:
 			hud.show_notice(response.error)
 	)
 	hud.host_steam.connect(func(options: Dictionary):
+		last_view_color = ""
 		var response: Dictionary = session.host_steam(options)
 		if response.ok:
 			hud.enter_game()
@@ -101,6 +107,7 @@ func _connect_hud() -> void:
 			hud.show_notice(response.error)
 	)
 	hud.join_steam.connect(func(lobby_id: int):
+		last_view_color = ""
 		var response: Dictionary = session.join_steam_lobby(lobby_id)
 		if response.ok:
 			hud.enter_game()
@@ -111,6 +118,8 @@ func _connect_hud() -> void:
 	hud.ready_pressed.connect(session.ready)
 	hud.action_pressed.connect(func(type: String): session.send_action(type))
 	hud.promotion_chosen.connect(_on_promotion_chosen)
+	hud.promotion_cancelled.connect(_on_promotion_cancelled)
+	hud.leave_requested.connect(_return_to_menu)
 	hud.reduced_motion_changed.connect(func(enabled: bool):
 		reduced_motion = enabled
 		camera_controller.reduced_motion = enabled
@@ -118,6 +127,27 @@ func _connect_hud() -> void:
 			board_view.set_view(session.current_view, enabled)
 	)
 	hud.flip_requested.connect(camera_controller.flip_board)
+
+
+func _return_to_menu() -> void:
+	# Tear down transport/lobby state before rebuilding the local preview so no
+	# queued network callback can repopulate a view after the player leaves.
+	session.leave_match()
+	selected_square = -1
+	candidates.clear()
+	pending_promotion = {"from": -1, "to": -1}
+	move_pending = false
+	observed_history_size = 0
+	last_board_signature = ""
+	last_view_color = ""
+	board_view.cancel_drag()
+	board_view.clear_highlights()
+	board_view.clear_keyboard_focus()
+	camera_controller.orient_for_color("w")
+	board_view.orient_coordinates("w")
+	_show_preview()
+	hud.set_board_focus_description("")
+	hud.show_menu()
 
 
 func _show_preview() -> void:
@@ -151,6 +181,11 @@ func _handle_launch_arguments() -> void:
 
 
 func _on_view_updated(view: Dictionary) -> void:
+	var next_color := str(view.get("color", ""))
+	var color_changed := not last_view_color.is_empty() and next_color != last_view_color
+	if next_color != last_view_color:
+		camera_controller.orient_for_color(next_color)
+		board_view.orient_coordinates(next_color)
 	var history_size: int = view.get("history", []).size()
 	if history_size < observed_history_size:
 		observed_history_size = 0
@@ -166,6 +201,11 @@ func _on_view_updated(view: Dictionary) -> void:
 		board_view.set_view(view, reduced_motion)
 		last_board_signature = board_signature
 	hud.update_view(view)
+	if session.mode == "hotseat" and color_changed and view.get("phase", "") == "active":
+		hud.show_handoff(next_color)
+	elif view.get("phase", "") != "active" and hud.is_handoff_visible():
+		hud.reveal_handoff()
+	last_view_color = next_color
 
 
 func _on_square_pressed(square: int) -> void:
@@ -200,8 +240,29 @@ func _on_piece_dropped(from_square: int, to_square: int) -> void:
 		board_view.cancel_drag()
 
 
+func _on_board_keyboard_focus_changed(square: int) -> void:
+	if square < 0 or session.current_view.is_empty():
+		hud.set_board_focus_description("")
+		return
+	var view: Dictionary = session.current_view
+	var square_name := str(ChessEngineScript.new().square_name(square)).to_upper()
+	var piece_code := _piece_at(view, square)
+	var description := "%s, fogged square" % square_name
+	if view.get("visible_squares", []).has(square):
+		description = "%s, empty square" % square_name
+	if not piece_code.is_empty():
+		var color_name := "White" if piece_code[0] == "w" else "Black"
+		var piece_names := {"K": "king", "Q": "queen", "R": "rook", "B": "bishop", "N": "knight", "P": "pawn"}
+		description = "%s, %s %s" % [square_name, color_name, piece_names.get(piece_code.substr(1, 1), "piece")]
+	if square == selected_square:
+		description += ", selected"
+	elif candidates.has(square):
+		description += ", valid destination"
+	hud.set_board_focus_description(description + ".")
+
+
 func _can_interact() -> bool:
-	if hud.in_menu or session.current_view.is_empty():
+	if hud.in_menu or hud.has_blocking_dialog() or int(pending_promotion.get("from", -1)) >= 0 or session.current_view.is_empty():
 		return false
 	var view: Dictionary = session.current_view
 	if view.get("phase", "") != "active" or view.get("turn", "") != view.get("color", ""):
@@ -240,6 +301,13 @@ func _attempt_destination(square: int) -> bool:
 func _on_promotion_chosen(piece: String) -> void:
 	_submit_move(int(pending_promotion.from), int(pending_promotion.to), piece)
 	pending_promotion = {"from": -1, "to": -1}
+
+
+func _on_promotion_cancelled() -> void:
+	pending_promotion = {"from": -1, "to": -1}
+	board_view.cancel_drag()
+	if selected_square >= 0:
+		board_view.set_highlights(selected_square, candidates)
 
 
 func _submit_move(from_square: int, to_square: int, promotion: String) -> void:

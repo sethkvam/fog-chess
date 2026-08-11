@@ -2,15 +2,13 @@
 
 config/name="Fog Chess"
 run/main_scene="res://scenes/main.tscn"
-config/features=PackedStringArray("4.3", "GL Compatibility")
+config/features=PackedStringArray("4.7", "GL Compatibility")
 
 [display]
 
-window/size/viewport_width=1440
-window/size/viewport_height=900
-window/size/window_width_override=1280
-window/size/window_height_override=800
-window/stretch/mode="canvas_items"
+window/size/viewport_width=1280
+window/size/viewport_height=800
+window/stretch/mode="disabled"
 
 [rendering]
 
@@ -24,4 +22,3 @@ camera_orbit_left={"deadzone": 0.5, "events": [Object(InputEventKey,"physical_ke
 camera_orbit_right={"deadzone": 0.5, "events": [Object(InputEventKey,"physical_keycode":69)]}
 camera_flip={"deadzone": 0.5, "events": [Object(InputEventKey,"physical_keycode":70)]}
 ui_cancel={"deadzone": 0.5, "events": [Object(InputEventKey,"physical_keycode":4194305)]}
-

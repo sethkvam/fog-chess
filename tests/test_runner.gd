@@ -12,6 +12,7 @@ func _init() -> void:
 	_test_standard_moves_and_captures()
 	_test_piece_geometry()
 	_test_known_perft_positions()
+	_test_deterministic_game_walks()
 	_test_check_and_terminal_positions()
 	_test_castling()
 	_test_en_passant_and_promotion()
@@ -55,9 +56,38 @@ func _test_piece_geometry() -> void:
 func _test_known_perft_positions() -> void:
 	var initial: Dictionary = engine.new_game()
 	_equal(_perft(initial, 2), 400, "initial perft depth two matches canonical chess total")
+	_equal(_perft(initial, 3), 8902, "initial perft depth three matches canonical chess total")
 	var kiwipete: Dictionary = engine.from_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1")
 	_equal(_perft(kiwipete, 1), 48, "Kiwipete position has forty-eight legal root moves")
 	_equal(_perft(kiwipete, 2), 2039, "Kiwipete perft depth two matches canonical chess total")
+	var en_passant_checks: Dictionary = engine.from_fen("8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1")
+	_equal(_perft(en_passant_checks, 2), 191, "en-passant and discovered-check perft matches canonical total")
+	var promotion_castling: Dictionary = engine.from_fen("r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1")
+	_equal(_perft(promotion_castling, 2), 264, "promotion and castling perft matches canonical total")
+	var tactical: Dictionary = engine.from_fen("rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8")
+	_equal(_perft(tactical, 2), 1486, "tactical perft position matches canonical total")
+	_equal(engine.to_fen(tactical), "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8", "FEN round trip preserves complete state")
+
+
+func _test_deterministic_game_walks() -> void:
+	for game_index in range(8):
+		var state: Dictionary = engine.new_game()
+		for ply in range(80):
+			var moves: Array[Dictionary] = engine.legal_moves(state)
+			if moves.is_empty():
+				_true(engine.outcome(state).type != "active", "no-move position has a terminal outcome")
+				break
+			var selected_index := (game_index * 19 + ply * 23 + int(state.fullmove) * 7) % moves.size()
+			var applied: Dictionary = engine.apply_move(state, moves[selected_index])
+			_true(applied.ok, "generated legal move applies during deterministic game walk")
+			if not applied.ok:
+				break
+			state = applied.state
+			_equal(_piece_count(state, "wK"), 1, "deterministic game retains one white king")
+			_equal(_piece_count(state, "bK"), 1, "deterministic game retains one black king")
+			_equal(state.position_history.size(), state.move_history.size() + 1, "position and move history stay aligned")
+			if state.result.type != "active":
+				break
 
 
 func _test_check_and_terminal_positions() -> void:
@@ -172,18 +202,22 @@ func _test_match_controller() -> void:
 	_true(controller_script != null, "match controller module loads")
 	if controller_script == null:
 		return
+	var security_match = controller_script.new()
+	security_match.configure("host", "guest")
+	var empty_match := _action("ready", 1)
+	_equal(security_match.handle_action("host", empty_match).code, "match", "empty match ID is rejected")
 	var match_controller = controller_script.new()
 	match_controller.configure("host", "guest", {"base_ms": 1000, "increment_ms": 100, "disconnect_grace_ms": 500})
-	var ready_host := _action("ready", 1)
-	var ready_guest := _action("ready", 1)
+	var ready_host := _action("ready", 1, {}, match_controller.match_id)
+	var ready_guest := _action("ready", 1, {}, match_controller.match_id)
 	_true(match_controller.handle_action("host", ready_host).ok, "host can become ready")
 	_true(match_controller.handle_action("guest", ready_guest).ok, "guest can become ready")
 	_equal(match_controller.phase, "active", "both ready starts the game")
-	var out_of_turn := _action("move", 2, {"from": engine.square("e7"), "to": engine.square("e5")})
+	var out_of_turn := _action("move", 2, {"from": engine.square("e7"), "to": engine.square("e5")}, match_controller.match_id)
 	_equal(match_controller.handle_action("guest", out_of_turn).error, "Move rejected", "out-of-turn error reveals no reason")
 	var duplicate: Dictionary = match_controller.handle_action("guest", out_of_turn)
 	_equal(duplicate.code, "duplicate", "duplicate sequence is rejected")
-	var move := _action("move", 2, {"from": engine.square("e2"), "to": engine.square("e4")})
+	var move := _action("move", 2, {"from": engine.square("e2"), "to": engine.square("e4")}, match_controller.match_id)
 	_true(match_controller.handle_action("host", move).ok, "authority accepts legal move")
 	match_controller.tick(250)
 	_equal(match_controller.clocks.b, 750, "active side clock advances authoritatively")
@@ -199,8 +233,8 @@ func _test_match_controller() -> void:
 	match_controller.disconnect_player("guest")
 	match_controller.tick(501)
 	_equal(match_controller.phase, "ended", "disconnect grace expiry ends match")
-	var rematch_host := _action("rematch", 3)
-	var rematch_guest := _action("rematch", 3)
+	var rematch_host := _action("rematch", 3, {}, match_controller.match_id)
+	var rematch_guest := _action("rematch", 3, {}, match_controller.match_id)
 	_true(match_controller.handle_action("host", rematch_host).ok, "host can request rematch")
 	_true(match_controller.handle_action("guest", rematch_guest).ok, "guest can request rematch")
 	_equal(match_controller.phase, "lobby", "two rematch requests return to lobby")
@@ -209,16 +243,16 @@ func _test_match_controller() -> void:
 func _test_draw_and_resignation_actions() -> void:
 	var draw_match = load("res://src/match/match_controller.gd").new()
 	draw_match.configure("host", "guest")
-	draw_match.handle_action("host", _action("ready", 1))
-	draw_match.handle_action("guest", _action("ready", 1))
-	_true(draw_match.handle_action("host", _action("offer_draw", 2)).ok, "player may offer a draw")
-	_true(draw_match.handle_action("guest", _action("accept_draw", 2)).ok, "opponent may accept a draw")
+	draw_match.handle_action("host", _action("ready", 1, {}, draw_match.match_id))
+	draw_match.handle_action("guest", _action("ready", 1, {}, draw_match.match_id))
+	_true(draw_match.handle_action("host", _action("offer_draw", 2, {}, draw_match.match_id)).ok, "player may offer a draw")
+	_true(draw_match.handle_action("guest", _action("accept_draw", 2, {}, draw_match.match_id)).ok, "opponent may accept a draw")
 	_equal(draw_match.result.reason, "agreement", "accepted offer records agreement draw")
 	var resign_match = load("res://src/match/match_controller.gd").new()
 	resign_match.configure("host", "guest")
-	resign_match.handle_action("host", _action("ready", 1))
-	resign_match.handle_action("guest", _action("ready", 1))
-	_true(resign_match.handle_action("guest", _action("resign", 2)).ok, "player may resign")
+	resign_match.handle_action("host", _action("ready", 1, {}, resign_match.match_id))
+	resign_match.handle_action("guest", _action("ready", 1, {}, resign_match.match_id))
+	_true(resign_match.handle_action("guest", _action("resign", 2, {}, resign_match.match_id)).ok, "player may resign")
 	_equal(resign_match.result.winner, "w", "opponent wins on resignation")
 
 
@@ -228,6 +262,8 @@ func _test_message_protocol() -> void:
 	var round_trip: Dictionary = protocol.decode(protocol.encode(message))
 	_equal(round_trip.payload.to, 28, "network action survives JSON round trip")
 	_true(protocol.validate(round_trip).ok, "well-formed action validates")
+	var missing_match: Dictionary = protocol.action("move", "", 1, {"from": 12, "to": 28}, "missing-match")
+	_equal(protocol.validate(missing_match).code, "match_id", "game actions require a match ID")
 	round_trip.v = 99
 	_equal(protocol.validate(round_trip).code, "version", "unknown protocol version is rejected")
 
@@ -262,6 +298,14 @@ func _view_has_piece(view: Dictionary, code: String) -> bool:
 	return false
 
 
+func _piece_count(state: Dictionary, code: String) -> int:
+	var count := 0
+	for piece in state.board:
+		if piece == code:
+			count += 1
+	return count
+
+
 func _contains_key_recursive(value: Variant, key: String) -> bool:
 	if value is Dictionary:
 		if value.has(key):
@@ -287,8 +331,8 @@ func _perft(state: Dictionary, depth: int) -> int:
 	return nodes
 
 
-func _action(type: String, sequence: int, payload: Dictionary = {}) -> Dictionary:
-	return {"v": 1, "match_id": "", "sequence": sequence, "action_id": "%s-%d" % [type, sequence], "type": type, "payload": payload}
+func _action(type: String, sequence: int, payload: Dictionary = {}, match_id := "") -> Dictionary:
+	return {"v": 1, "match_id": match_id, "sequence": sequence, "action_id": "%s-%d" % [type, sequence], "type": type, "payload": payload}
 
 
 func _true(value: bool, label: String) -> void:

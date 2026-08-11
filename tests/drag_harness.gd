@@ -42,8 +42,8 @@ func _run() -> void:
 	await get_tree().physics_frame
 	var e2: int = engine.square("e2")
 	var e4: int = engine.square("e4")
-	var e2_screen := camera.unproject_position(Vector3(0.5, 0.2, -2.5))
-	var e4_screen := camera.unproject_position(Vector3(0.5, 0.2, -0.5))
+	var e2_screen := camera.unproject_position(board._square_position(e2) + Vector3(0, 0.2, 0))
+	var e4_screen := camera.unproject_position(board._square_position(e4) + Vector3(0, 0.2, 0))
 
 	board._unhandled_input(_mouse_button(e2_screen, true))
 	_check(pressed_square == e2, "pressing the pawn selects e2 immediately")
@@ -54,7 +54,7 @@ func _run() -> void:
 	_check(board.drag_pending, "drag remains pending until the authority responds")
 	board.cancel_drag()
 	await get_tree().create_timer(0.3).timeout
-	_check(board.piece_nodes[e2].position.distance_to(Vector3(0.5, 0.13, -2.5)) < 0.02, "cancelled drag returns the pawn to e2")
+	_check(board.piece_nodes[e2].position.distance_to(board._piece_position(e2)) < 0.02, "cancelled drag returns the pawn to e2")
 
 	board._unhandled_input(_mouse_button(e2_screen, true))
 	board._unhandled_input(_mouse_button(e2_screen, false))
