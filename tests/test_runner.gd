@@ -17,9 +17,14 @@ func _init() -> void:
 	_test_castling()
 	_test_en_passant_and_promotion()
 	_test_automatic_draws()
+	_test_repetition_en_passant_identity()
 	_test_vision_geometry()
 	_test_filtered_views()
 	_test_match_controller()
+	_test_exact_match_clocks()
+	_test_timeout_results()
+	_test_disconnect_clock_interaction()
+	_test_rematch_resets_exact_clocks()
 	_test_draw_and_resignation_actions()
 	_test_message_protocol()
 	_finish()
@@ -146,6 +151,26 @@ func _test_automatic_draws() -> void:
 	_equal(engine.outcome(same_bishops).reason, "insufficient_material", "same-color bishops are insufficient")
 
 
+func _test_repetition_en_passant_identity() -> void:
+	var no_capture: Dictionary = engine.from_fen("4k1n1/8/8/p7/8/8/8/4K1N1 w - a6 0 2")
+	var no_target: Dictionary = engine.from_fen("4k1n1/8/8/p7/8/8/8/4K1N1 w - - 0 2")
+	_equal(engine.position_key(no_capture), engine.position_key(no_target), "irrelevant en-passant target is omitted from position identity")
+	for cycle in range(2):
+		no_capture = _play(no_capture, "g1", "f3")
+		no_capture = _play(no_capture, "g8", "f6")
+		no_capture = _play(no_capture, "f3", "g1")
+		no_capture = _play(no_capture, "f6", "g8")
+	_equal(no_capture.result.reason, "threefold_repetition", "irrelevant en-passant target does not delay threefold repetition")
+
+	var legal_capture: Dictionary = engine.from_fen("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1")
+	var legal_without_target: Dictionary = engine.from_fen("4k3/8/8/3pP3/8/8/8/4K3 w - - 0 1")
+	_true(engine.position_key(legal_capture) != engine.position_key(legal_without_target), "legal en-passant capture remains part of position identity")
+	var pinned_capture: Dictionary = engine.from_fen("k3r3/8/8/3pP3/8/8/8/4K3 w - d6 0 1")
+	var pinned_without_target: Dictionary = engine.from_fen("k3r3/8/8/3pP3/8/8/8/4K3 w - - 0 1")
+	_true(not _has_move(pinned_capture, "e5", "d6"), "pinned pawn has no legal en-passant capture")
+	_equal(engine.position_key(pinned_capture), engine.position_key(pinned_without_target), "pseudo-legal pinned en-passant target is omitted from orthodox identity")
+
+
 func _test_vision_geometry() -> void:
 	var initial: Dictionary = engine.new_game()
 	var white: Dictionary = fog.visible_squares(initial, "w")
@@ -238,6 +263,98 @@ func _test_match_controller() -> void:
 	_true(match_controller.handle_action("host", rematch_host).ok, "host can request rematch")
 	_true(match_controller.handle_action("guest", rematch_guest).ok, "guest can request rematch")
 	_equal(match_controller.phase, "lobby", "two rematch requests return to lobby")
+
+
+func _test_exact_match_clocks() -> void:
+	for frame_rate in [30, 60, 144]:
+		var cadence_match = _start_match(1000)
+		var frame_ms := 1000.0 / float(frame_rate)
+		for frame in range(frame_rate - 1):
+			cadence_match.tick(frame_ms)
+		_equal(cadence_match.phase, "active", "%d FPS cadence does not flag early" % frame_rate)
+		cadence_match.tick(frame_ms)
+		_equal(cadence_match.result.reason, "timeout", "%d FPS cadence charges a full exact second" % frame_rate)
+
+	var irregular_match = _start_match(1000)
+	for elapsed_ms in [0.25, 16.75, 99.5, 333.333, 550.167]:
+		irregular_match.tick(elapsed_ms)
+	_equal(irregular_match.result.reason, "timeout", "irregular and delayed frames preserve total elapsed time")
+
+	var increment_match = _start_match(1000, 100)
+	increment_match.tick(0.5)
+	_equal(increment_match.clocks.w, 1000, "sub-millisecond elapsed time keeps a stable integer snapshot")
+	_true(typeof(increment_match.view_for("host").clocks.w) == TYPE_INT, "public clock snapshot remains integer milliseconds")
+	_true(increment_match.handle_action("host", _action("move", 2, {"from": engine.square("e2"), "to": engine.square("e4")}, increment_match.match_id)).ok, "fractional clock test accepts white move")
+	_equal(increment_match.clocks.w, 1100, "increment is reflected without rounding away prior fractional elapsed time")
+	_true(increment_match.handle_action("guest", _action("move", 2, {"from": engine.square("e7"), "to": engine.square("e5")}, increment_match.match_id)).ok, "fractional clock test accepts black move")
+	increment_match.tick(0.5)
+	_equal(increment_match.clocks.w, 1099, "carried fractional elapsed time is charged when that clock resumes")
+
+
+func _test_timeout_results() -> void:
+	var normal_timeout = _start_match(25)
+	normal_timeout.tick(25.0)
+	_equal(normal_timeout.result.type, "win", "flag fall normally awards a win")
+	_equal(normal_timeout.result.winner, "b", "non-flagging side wins on time with mating material")
+	_equal(normal_timeout.result.reason, "timeout", "normal flag fall records timeout reason")
+
+	var drawn_timeout = _start_match(25)
+	drawn_timeout.board_state = engine.from_fen("4k3/8/8/8/8/8/8/R3K3 w - - 0 1")
+	_true(not engine.has_mating_material(drawn_timeout.board_state, "b"), "bare king has no practical mating material")
+	drawn_timeout.tick(25.0)
+	_equal(drawn_timeout.result.type, "draw", "flag fall is drawn when the opponent lacks mating material")
+	_equal(drawn_timeout.result.winner, "", "timeout draw has no winner")
+	_equal(drawn_timeout.result.reason, "timeout", "drawn flag fall still records timeout reason")
+	var minor_material: Dictionary = engine.from_fen("2b1k3/8/4b3/8/8/8/8/4K3 w - - 0 1")
+	_true(not engine.has_mating_material(minor_material, "b"), "bishops confined to one square color cannot mate under practical timeout rule")
+	minor_material = engine.from_fen("2b1k3/8/3b4/8/8/8/8/4K3 w - - 0 1")
+	_true(engine.has_mating_material(minor_material, "b"), "opposite-color bishop pair can mate under practical timeout rule")
+
+
+func _test_disconnect_clock_interaction() -> void:
+	var cadence_match = _start_match(5000, 0, 1000)
+	cadence_match.disconnect_player("guest")
+	var frame_ms := 1000.0 / 144.0
+	for frame in range(143):
+		cadence_match.tick(frame_ms)
+	_equal(cadence_match.phase, "active", "fractional frames do not expire disconnect grace early")
+	cadence_match.tick(frame_ms)
+	_equal(cadence_match.result.reason, "disconnect", "disconnect grace charges the exact accumulated second")
+
+	var reconnect_match = _start_match(1000, 0, 500)
+	reconnect_match.disconnect_player("host")
+	reconnect_match.tick(200.5)
+	_equal(reconnect_match.clocks.w, 800, "active clock continues while its player is disconnected")
+	_true(reconnect_match.reconnect_player("host"), "reconnect removes an active disconnect deadline")
+	_true(not reconnect_match.disconnected_remaining.has("host"), "reconnect removes only the player's disconnect deadline")
+	reconnect_match.tick(799.5)
+	_equal(reconnect_match.result.reason, "timeout", "reconnect does not restore elapsed clock time")
+
+	var clock_first = _start_match(300, 0, 500)
+	clock_first.disconnect_player("host")
+	clock_first.tick(600.0)
+	_equal(clock_first.result.reason, "timeout", "clock wins when it expires before disconnect grace in one delayed tick")
+
+	var disconnect_first = _start_match(500, 0, 300)
+	disconnect_first.disconnect_player("host")
+	disconnect_first.tick(600.0)
+	_equal(disconnect_first.result.reason, "host_disconnect", "disconnect wins when grace expires before clock in one delayed tick")
+	_equal(disconnect_first.clocks.w, 200, "delayed tick advances clocks only to the first terminal condition")
+
+
+func _test_rematch_resets_exact_clocks() -> void:
+	var rematch = _start_match(1000)
+	rematch.tick(0.75)
+	_true(rematch.handle_action("host", _action("resign", 2, {}, rematch.match_id)).ok, "fractional rematch setup can end the first game")
+	_true(rematch.handle_action("host", _action("rematch", 3, {}, rematch.match_id)).ok, "host requests fractional clock rematch")
+	_true(rematch.handle_action("guest", _action("rematch", 2, {}, rematch.match_id)).ok, "guest accepts fractional clock rematch")
+	_equal(rematch.clocks, {"w": 1000, "b": 1000}, "rematch restores both public clock values")
+	rematch.handle_action("host", _action("ready", 4, {}, rematch.match_id))
+	rematch.handle_action("guest", _action("ready", 3, {}, rematch.match_id))
+	rematch.tick(0.25)
+	_equal(rematch.clocks.w, 1000, "rematch clears the prior game's fractional elapsed time")
+	rematch.tick(0.75)
+	_equal(rematch.clocks.w, 999, "new-game fractions accumulate independently after rematch")
 
 
 func _test_draw_and_resignation_actions() -> void:
@@ -333,6 +450,14 @@ func _perft(state: Dictionary, depth: int) -> int:
 
 func _action(type: String, sequence: int, payload: Dictionary = {}, match_id := "") -> Dictionary:
 	return {"v": 1, "match_id": match_id, "sequence": sequence, "action_id": "%s-%d" % [type, sequence], "type": type, "payload": payload}
+
+
+func _start_match(base_ms: int, increment_ms := 0, disconnect_grace_ms := 30000):
+	var match_controller = load("res://src/match/match_controller.gd").new()
+	match_controller.configure("host", "guest", {"base_ms": base_ms, "increment_ms": increment_ms, "disconnect_grace_ms": disconnect_grace_ms})
+	match_controller.handle_action("host", _action("ready", 1, {}, match_controller.match_id))
+	match_controller.handle_action("guest", _action("ready", 1, {}, match_controller.match_id))
+	return match_controller
 
 
 func _true(value: bool, label: String) -> void:

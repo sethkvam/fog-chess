@@ -4,6 +4,7 @@ extends Node
 var player: AudioStreamPlayer
 var ui_tone: AudioStreamWAV
 var move_tone: AudioStreamWAV
+var handoff_tone: AudioStreamWAV
 
 
 func _ready() -> void:
@@ -11,6 +12,7 @@ func _ready() -> void:
 	add_child(player)
 	ui_tone = _make_tone(520.0, 0.055, 0.12)
 	move_tone = _make_tone(260.0, 0.11, 0.16)
+	handoff_tone = _make_tone(390.0, 0.14, 0.12)
 
 
 func play_ui() -> void:
@@ -23,6 +25,11 @@ func play_move() -> void:
 	player.play()
 
 
+func play_handoff() -> void:
+	player.stream = handoff_tone
+	player.play()
+
+
 func _exit_tree() -> void:
 	# Release an in-flight generated tone before the audio node is torn down.
 	# This keeps short-lived harnesses and scene transitions from retaining the
@@ -32,6 +39,7 @@ func _exit_tree() -> void:
 		player.stream = null
 	ui_tone = null
 	move_tone = null
+	handoff_tone = null
 
 
 func _make_tone(frequency: float, duration: float, volume: float) -> AudioStreamWAV:

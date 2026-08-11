@@ -280,8 +280,56 @@ func has_insufficient_material(state: Dictionary) -> bool:
 	return all_bishops
 
 
+func has_mating_material(state: Dictionary, color: String) -> bool:
+	var minors: Array[Dictionary] = []
+	for index in range(64):
+		var piece: String = state.board[index]
+		if piece.is_empty() or piece[0] != color or piece[1] == "K":
+			continue
+		if piece[1] in ["P", "R", "Q"]:
+			return true
+		minors.append({"piece": piece, "square_color": (index % 8 + index / 8) % 2})
+	# The practical timeout rule treats king, one minor, and bishops confined to
+	# one square color as unable to mate; any other material can mate.
+	if minors.size() <= 1:
+		return false
+	var bishop_color: int = minors[0].square_color
+	for minor in minors:
+		if minor.piece[1] != "B" or minor.square_color != bishop_color:
+			return true
+	return false
+
+
 func position_key(state: Dictionary) -> String:
-	return " ".join(to_fen(state).split(" ").slice(0, 4))
+	var fields := to_fen(state).split(" ")
+	# Orthodox repetition identity includes an en-passant target only when the
+	# side to move has a fully legal capture; a pinned pawn does not qualify.
+	if state.en_passant >= 0 and not _has_legal_en_passant_capture(state):
+		fields[3] = "-"
+	return " ".join(fields.slice(0, 4))
+
+
+func _has_legal_en_passant_capture(state: Dictionary) -> bool:
+	var target := int(state.en_passant)
+	if target < 0 or target >= 64 or not state.board[target].is_empty():
+		return false
+	var color: String = state.turn
+	var direction := 1 if color == WHITE else -1
+	var captured_square := target - direction * 8
+	if captured_square < 0 or captured_square >= 64 or state.board[captured_square] != opposite(color) + "P":
+		return false
+	var origin_rank := target / 8 - direction
+	for file_offset in [-1, 1]:
+		var origin_file: int = target % 8 + file_offset
+		if not _inside(origin_file, origin_rank):
+			continue
+		var origin := origin_rank * 8 + origin_file
+		if state.board[origin] != color + "P":
+			continue
+		for move in legal_moves(state, origin):
+			if move.to == target and move.get("en_passant", false):
+				return true
+	return false
 
 
 func _empty_state(board: Array[String]) -> Dictionary:

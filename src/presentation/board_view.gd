@@ -63,6 +63,10 @@ func _process(delta: float) -> void:
 func set_view(view: Dictionary, motion_reduced := false) -> void:
 	var previous_color := str(current_view.get("color", ""))
 	reduced_motion = motion_reduced
+	if reduced_motion:
+		elapsed = 0.0
+		for square in fog_nodes:
+			fog_nodes[square].position.y = 0.32
 	_set_fog_motion(0.0 if reduced_motion else 1.0)
 	current_view = view.duplicate(true)
 	var next_color := str(current_view.get("color", ""))

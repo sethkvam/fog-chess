@@ -1,7 +1,7 @@
 # Long-session performance soak
 
 - Priority: P1
-- Status: Open
+- Status: Deterministic state soak passed; rendered/networked soak external
 - Suggested owner: Performance/QA
 
 ## Goal
@@ -25,3 +25,7 @@ Demonstrate stable frame time, memory, node/resource counts, clocks, and network
 ## Handoff evidence
 
 Store a concise results summary and reproducible commands; do not commit large raw traces unless specifically needed.
+
+## Implemented evidence — August 11, 2026
+
+`./scripts/test_performance_soak.sh` completed 24 deterministic games and 2,872 moves in 14.594 seconds (196.8 moves/s) with 0.00 MiB retained memory growth and object growth 0. This is a bounded rules/filter/clock regression, not a rendered frame-time or network soak. Gate F in `docs/RELEASE_READINESS.md` defines the required 60-minute hot-seat and two-process hardware runs.

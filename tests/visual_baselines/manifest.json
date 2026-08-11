@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "platform": "macOS",
+  "godot": "4.7.1",
+  "renderer": "opengl3",
+  "comparison": {
+    "sample_size": [48, 30],
+    "maximum_mean_rgb_channel_delta": 0.03,
+    "note": "Perceptual downsample comparison; update only after human review."
+  },
+  "cases": [
+    {"name": "menu", "size": [1280, 800], "ui_scale": 1.0},
+    {"name": "selected", "size": [1280, 800], "ui_scale": 1.0},
+    {"name": "handoff", "size": [1280, 800], "ui_scale": 1.0},
+    {"name": "draw_offer", "size": [1280, 800], "ui_scale": 1.0},
+    {"name": "promotion", "size": [1280, 800], "ui_scale": 1.0},
+    {"name": "settings", "size": [1280, 800], "ui_scale": 1.0},
+    {"name": "compact", "size": [960, 600], "ui_scale": 1.0},
+    {"name": "wide_black", "size": [1600, 900], "ui_scale": 1.0},
+    {"name": "reduced_motion", "size": [1280, 800], "ui_scale": 1.0},
+    {"name": "ui_scale_150", "size": [1280, 800], "ui_scale": 1.5},
+    {"name": "ui_scale_200", "size": [1280, 800], "ui_scale": 2.0},
+    {"name": "how_to_play_scale_200", "size": [1280, 800], "ui_scale": 2.0}
+  ]
+}
