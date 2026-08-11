@@ -1,7 +1,7 @@
 # Network impairment testing
 
 - Priority: P1
-- Status: Open
+- Status: Normal/reconnect security harness complete; impairment run external
 - Suggested owner: Networking/QA
 
 ## Goal
@@ -25,3 +25,7 @@ Characterize and harden match behavior under latency, jitter, loss, duplication,
 ## Handoff evidence
 
 Commit the impairment harness/configuration and add the scenario matrix and results to `docs/PLAYTEST_REPORT.md`.
+
+## Implemented evidence — August 11, 2026
+
+The readiness-driven three-process harness chooses a dynamic port, verifies disconnect/same-token reconnect, rejects malformed/oversized/invalid-shape/duplicate packets generically, and rechecks hidden-pawn omission and a legal reply. It does not inject loss, latency, jitter, duplication, or partitions. Execute the reversible isolated profiles in Gate E of `docs/RELEASE_READINESS.md`.

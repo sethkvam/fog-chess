@@ -1,7 +1,7 @@
 # Physical gamepad validation
 
 - Priority: P0
-- Status: Open
+- Status: Automated mapping coverage complete; physical hardware required
 - Suggested owner: Input/QA
 
 ## Goal
@@ -25,3 +25,7 @@ Verify the implemented D-pad, A, and B mappings on real controller hardware acro
 ## Handoff evidence
 
 Add a short device/scenario matrix and any controller-specific limitations to `docs/PLAYTEST_REPORT.md`.
+
+## Implemented evidence — August 11, 2026
+
+The canonical validation gate exercises the keyboard/gamepad action map, player-relative cursor movement, activation, cancellation, focus guard, and pointer coexistence. This does not certify macOS controller delivery, firmware mappings, or a mouse-free end-to-end run; use Gate B in `docs/RELEASE_READINESS.md`.

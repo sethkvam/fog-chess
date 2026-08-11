@@ -1,5 +1,7 @@
 extends Node
 
+const TEST_SETTINGS_PATH := "/private/tmp/fog-responsive-hud-settings.cfg"
+
 var HudScript = preload("res://src/ui/game_hud.gd")
 var failures: Array[String] = []
 var assertions := 0
@@ -9,7 +11,9 @@ var hud: GameHUD
 func _ready() -> void:
 	hud = HudScript.new()
 	add_child(hud)
-	hud.build()
+	if FileAccess.file_exists(TEST_SETTINGS_PATH):
+		DirAccess.remove_absolute(TEST_SETTINGS_PATH)
+	hud.build(TEST_SETTINGS_PATH, true)
 	hud.enter_game()
 	hud.update_view(_active_view())
 	await get_tree().process_frame
@@ -17,6 +21,7 @@ func _ready() -> void:
 		await _test_layout(viewport_size)
 	await _test_leave_confirmation()
 	await _test_accessibility_contract()
+	await _test_how_to_play_and_lobby_state()
 	await _test_escape_releases_hud_focus()
 	await _test_menu_focus_and_overlay_cleanup()
 	_finish()
@@ -87,6 +92,34 @@ func _test_accessibility_contract() -> void:
 	_check(hud.board_focus_live.text.begins_with("White knight on f3"), "board focus description updates the live region")
 
 
+func _test_how_to_play_and_lobby_state() -> void:
+	hud.show_menu()
+	_check(not hud.advanced_join_row.visible, "raw Steam lobby ID entry is hidden behind the advanced affordance")
+	hud.show_how_to_play()
+	_check(hud.how_to_play_screen.visible and hud.has_blocking_dialog(), "How to play opens as a blocking accessible explanation")
+	_check(hud.how_to_play_close_button.has_focus(), "How to play moves focus to its dismissal control")
+	hud.hide_how_to_play()
+	_check(not hud.how_to_play_screen.visible, "How to play can be dismissed")
+	hud.show_how_to_play(true)
+	hud.hide_how_to_play()
+	_check(hud.settings_store.first_match_explanation_dismissed(), "first-match explanation dismissal is persisted")
+	hud.show_notice("Steam join failed; try again.")
+	_check(hud.menu_notice_label.visible and hud.menu_notice_label.text.contains("try again"), "recoverable connection failures remain visible on the menu")
+	var lobby_view := _active_view()
+	lobby_view.phase = "lobby"
+	lobby_view.players.host.ready = true
+	lobby_view.players.guest.ready = false
+	hud.update_view(lobby_view)
+	_check(hud.lobby_detail_label.visible, "lobby player details are visible before the match")
+	_check(hud.lobby_detail_label.text.contains("You are White"), "lobby identifies the local assigned color")
+	_check(hud.lobby_detail_label.text.contains("ready") and hud.lobby_detail_label.text.contains("not ready"), "lobby identifies each ready state")
+	var draw_view := _active_view()
+	draw_view.draw_offer = "guest"
+	hud.update_view(draw_view)
+	_check(hud.draw_offer_banner.visible and hud.draw_offer_banner.text.contains("offered a draw"), "pending draw intent remains visible outside the response buttons")
+	_check(hud.accept_draw_button.visible and hud.decline_draw_button.visible, "persistent draw banner accompanies both response actions")
+
+
 func _test_escape_releases_hud_focus() -> void:
 	hud.enter_game()
 	hud.leave_button.grab_focus()
@@ -137,4 +170,6 @@ func _finish() -> void:
 		for failure in failures:
 			push_error("RESPONSIVE_HUD_FAIL: " + failure)
 		print("RESPONSIVE_HUD_FAIL: %d of %d assertions" % [failures.size(), assertions])
+	if FileAccess.file_exists(TEST_SETTINGS_PATH):
+		DirAccess.remove_absolute(TEST_SETTINGS_PATH)
 	get_tree().quit(0 if failures.is_empty() else 1)

@@ -10,11 +10,14 @@ func _ready() -> void:
 		if argument.begins_with("--state="):
 			state = argument.trim_prefix("--state=")
 	var main = MainScript.new()
+	main.settings_path_override = "/private/tmp/fog-visual-settings.cfg"
+	main.suppress_first_match_explanation = true
 	add_child(main)
 	await get_tree().process_frame
 	main.reduced_motion = state != "fog"
 	main.camera_controller.reduced_motion = state != "fog"
 	main.session.start_hotseat({"base_ms": 10 * 60 * 1000})
+	main.hud.reveal_handoff()
 	var engine = EngineScript.new()
 	match state:
 		"fog":

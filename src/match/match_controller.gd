@@ -1,6 +1,8 @@
 class_name MatchController
 extends RefCounted
 
+const CLOCK_EPSILON_MS := 0.000001
+
 var engine = preload("res://src/core/chess_engine.gd").new()
 var fog = preload("res://src/core/fog_visibility.gd").new()
 var filter = preload("res://src/core/filtered_view.gd").new()
@@ -10,6 +12,7 @@ var phase := "lobby"
 var players: Dictionary = {}
 var board_state: Dictionary = {}
 var clocks := {"w": 0, "b": 0}
+var _clock_remaining_ms := {"w": 0.0, "b": 0.0}
 var base_ms := 0
 var increment_ms := 0
 var disconnect_grace_ms := 30000
@@ -85,24 +88,41 @@ func handle_action(player_id: String, message: Dictionary) -> Dictionary:
 			return _error("unknown", "Request rejected")
 
 
-func tick(delta_ms: int) -> bool:
-	var changed := false
-	if phase == "active" and base_ms > 0:
-		var active_color: String = board_state.turn
-		clocks[active_color] = max(0, int(clocks[active_color]) - delta_ms)
-		changed = true
-		if clocks[active_color] <= 0:
-			_end({"type": "win", "winner": engine.opposite(active_color), "reason": "timeout"})
-	for player_id in disconnected_remaining.keys():
-		disconnected_remaining[player_id] = int(disconnected_remaining[player_id]) - delta_ms
-		if disconnected_remaining[player_id] <= 0:
-			var loser_color: String = players[player_id].color
-			var reason := "host_disconnect" if player_id == host_player_id else "disconnect"
-			_end({"type": "win", "winner": engine.opposite(loser_color), "reason": reason})
-			disconnected_remaining.erase(player_id)
-			changed = true
-			break
-	return changed
+func tick(delta_ms: float) -> bool:
+	if phase != "active":
+		return false
+	var elapsed_ms := maxf(0.0, delta_ms)
+	var had_active_timer := base_ms > 0 or not disconnected_remaining.is_empty()
+	var active_color: String = board_state.turn
+	var terminal_at := elapsed_ms + CLOCK_EPSILON_MS
+	var terminal_kind := ""
+	var terminal_player := ""
+	if base_ms > 0 and float(_clock_remaining_ms[active_color]) <= elapsed_ms + CLOCK_EPSILON_MS:
+		terminal_at = maxf(0.0, float(_clock_remaining_ms[active_color]))
+		terminal_kind = "clock"
+	for player_id in disconnected_remaining:
+		var remaining := float(disconnected_remaining[player_id])
+		# Clock wins an exactly simultaneous tie; otherwise the earlier deadline
+		# ends the match even when one delayed frame spans both conditions.
+		if remaining <= elapsed_ms + CLOCK_EPSILON_MS and (terminal_kind.is_empty() or remaining < terminal_at - CLOCK_EPSILON_MS):
+			terminal_at = maxf(0.0, remaining)
+			terminal_kind = "disconnect"
+			terminal_player = player_id
+	var advanced_ms := elapsed_ms if terminal_kind.is_empty() else terminal_at
+	if base_ms > 0:
+		_clock_remaining_ms[active_color] = maxf(0.0, float(_clock_remaining_ms[active_color]) - advanced_ms)
+		if float(_clock_remaining_ms[active_color]) <= CLOCK_EPSILON_MS:
+			_clock_remaining_ms[active_color] = 0.0
+		_sync_public_clock(active_color)
+	for player_id in disconnected_remaining:
+		disconnected_remaining[player_id] = maxf(0.0, float(disconnected_remaining[player_id]) - advanced_ms)
+	if terminal_kind == "clock":
+		_end_timeout(active_color)
+	elif terminal_kind == "disconnect":
+		var loser_color: String = players[terminal_player].color
+		var reason := "host_disconnect" if terminal_player == host_player_id else "disconnect"
+		_end({"type": "win", "winner": engine.opposite(loser_color), "reason": reason})
+	return (had_active_timer and advanced_ms > 0.0) or not terminal_kind.is_empty()
 
 
 func disconnect_player(player_id: String) -> void:
@@ -110,7 +130,7 @@ func disconnect_player(player_id: String) -> void:
 		return
 	players[player_id].connected = false
 	if phase == "active":
-		disconnected_remaining[player_id] = disconnect_grace_ms
+		disconnected_remaining[player_id] = float(disconnect_grace_ms)
 
 
 func reconnect_player(player_id: String) -> bool:
@@ -165,7 +185,7 @@ func _ready(player_id: String) -> Dictionary:
 		all_ready = all_ready and bool(players[id].ready)
 	if all_ready:
 		phase = "active"
-		clocks = {"w": base_ms, "b": base_ms}
+		_reset_clocks()
 	return {"ok": true, "code": "ready"}
 
 
@@ -183,7 +203,8 @@ func _move(player_id: String, payload: Dictionary) -> Dictionary:
 	event.visible_after = {"w": _visible_array(board_state, "w"), "b": _visible_array(board_state, "b")}
 	events.append(event)
 	if base_ms > 0:
-		clocks[moving_color] = int(clocks[moving_color]) + increment_ms
+		_clock_remaining_ms[moving_color] = float(_clock_remaining_ms[moving_color]) + float(increment_ms)
+		_sync_public_clock(moving_color)
 	if applied.outcome.type != "active":
 		_end(applied.outcome)
 	draw_offer = ""
@@ -229,7 +250,7 @@ func _rematch(player_id: String) -> Dictionary:
 func _reset_board() -> void:
 	board_state = engine.new_game()
 	phase = "lobby"
-	clocks = {"w": base_ms, "b": base_ms}
+	_reset_clocks()
 	events.clear()
 	draw_offer = ""
 	rematch_requests.clear()
@@ -242,6 +263,23 @@ func _end(final_result: Dictionary) -> void:
 	result = final_result.duplicate(true)
 	board_state.result = result.duplicate(true)
 	disconnected_remaining.clear()
+
+
+func _end_timeout(flagging_color: String) -> void:
+	var winner := engine.opposite(flagging_color)
+	if engine.has_mating_material(board_state, winner):
+		_end({"type": "win", "winner": winner, "reason": "timeout"})
+	else:
+		_end({"type": "draw", "winner": "", "reason": "timeout"})
+
+
+func _reset_clocks() -> void:
+	_clock_remaining_ms = {"w": float(base_ms), "b": float(base_ms)}
+	clocks = {"w": base_ms, "b": base_ms}
+
+
+func _sync_public_clock(color: String) -> void:
+	clocks[color] = maxi(0, int(ceil(float(_clock_remaining_ms[color]) - CLOCK_EPSILON_MS)))
 
 
 func _visible_array(state: Dictionary, color: String) -> Array[int]:

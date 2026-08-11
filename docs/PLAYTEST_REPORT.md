@@ -36,16 +36,33 @@ The official 4.6-to-4.7 migration guide was reviewed against input device IDs, a
 
 All existing checks passed under 4.7.1: 2,667 core assertions; drag/drop; 24 UI-flow assertions; keyboard/gamepad navigation; 53 responsive-HUD assertions; 42 teardown assertions; headless main-scene smoke; and the two-process ENet exchange with hidden-pawn omission. A fresh 1280×800 GL Compatibility render on an Apple M3 Pro showed no fog, font, label, control, or layout regression. No 4.7 deprecation, parse, compile, or runtime warning was found; the pre-existing macOS certificate lookup message remains limited to headless runs.
 
+## August 11 prioritized implementation follow-up
+
+The improvement plan is implemented through every locally achievable gate.
+
+- Hot-seat now uses an explicit queued/revealed presentation state for initial entry, Host White/Black/random assignment, turns, draw response, rematch, timeout, dialogs, and menu return. While concealed, the incoming view is neither rendered nor copied into status/history/focus/audio derivations, and the underlying menu/game accessibility trees are hidden.
+- Clock authority retains fractional milliseconds while snapshots remain integers. Cadence, irregular frames, increments, first-terminal disconnect races, timeout material, rematch reset, and legal en-passant repetition identity have deterministic regressions. A terminal state now broadcasts immediately rather than waiting for the next 250 ms snapshot interval.
+- Steam slots bind to authenticated transport identity; local ENet uses a separate development token. Lobby metadata, request cancellation/late callbacks, recoverable failure UI, direct invitation handling, 4 KiB packet bounds, exact action shapes, and generic rejection behavior have seam tests.
+- First-match/How-to-play guidance, detailed lobby state, advanced raw lobby-ID entry, persistent draw response, a single optional handoff cue, and ConfigFile-backed reduced-motion/audio/graphics/handoff preferences are integrated.
+- One canonical local/CI entry point, verified Godot 4.7.1 GitHub Actions setup, dynamic-port readiness-driven reconnect/security harness, twelve reviewed macOS visual baselines, 150%/200% semantic layout gates, deterministic state soak, macOS export preset/preflight, and the external certification runbook are checked in.
+
+The 150% visual case found a real right-rail/action overlap during this pass. The 200% extension then found action wrapping pressure and the need to bound the first-match explanation. Rails/explanations now scroll, extreme-scale actions stay in one horizontally reachable strip, and noncritical branding yields to the complete turn/clocks. Semantic non-overlap/bounds assertions and reviewed 150%/200% baselines pass. A reviewed draw-offer baseline was also added so the persistent banner and response controls remain covered.
+
+Current automated results: 2,717 core assertions; drag/click; keyboard/gamepad mapping; 55 gameplay/privacy assertions; 67 responsive-HUD assertions; 60 teardown assertions; 16 settings assertions; 58 Steam lifecycle/protocol assertions; a three-process disconnect/reconnect ENet exchange with four security pass claims; main-scene smoke; shell syntax; and whitespace checks. The twelve-case macOS visual comparison passes at a 0.03 mean-channel threshold with semantic modal/orientation/draw/scale checks. The final deterministic soak completed 24 games and 2,872 moves in 14.594 seconds (196.8 moves/s) with 0.00 MiB retained growth and object growth 0.
+
+The unsigned macOS export preflight correctly stopped because Godot 4.7.1 export templates are not installed. No packaged app, Steam extension run, signing, notarization, physical-controller, VoiceOver, 100/125/200% OS-scale, impaired-network, or 60-minute rendered soak certification is claimed. Those exact gates, evidence requirements, stop/go rules, and recovery steps are in [`docs/RELEASE_READINESS.md`](RELEASE_READINESS.md).
+
 ## Functional coverage
 
-- 2,667 assertions across orthodox move legality, five canonical perft positions, check/checkmate/stalemate, castling, en passant, all promotions, repetition, fifty-move and material draws, fog geometry, hidden-state filtering, replay/order checks, clocks, disconnect grace, draw/resign/rematch actions, FEN round trips, and eight deterministic game walks.
+- 2,717 assertions across orthodox move legality, five canonical perft positions, check/checkmate/stalemate, castling, en passant, all promotions, repetition identity, fifty-move and material/timeout draws, fog geometry, hidden-state filtering, replay/order checks, exact clocks, disconnect grace/races, draw/resign/rematch actions, FEN round trips, and eight deterministic game walks.
 - Drag harness: press-to-highlight, click selection, legal drag/drop, pending-authority state, and invalid/cancelled spring-back.
-- UI flow harness: 24 assertions covering standard orientation, Black auto-flip, concealed hot-seat handoff, draw response, rematch restart, clock-only refresh, selection persistence, promotion input blocking/cancellation, board focus descriptions, and repeated return-to-menu teardown.
+- UI flow harness: 55 assertions covering Host White/Black/random initial concealment, idempotent refresh/reveal, accessibility-tree concealment, draw response, rematch including same-color assignment, exact terminal clock publication, selection persistence, promotion input blocking/cancellation, board focus descriptions, Steam recovery UI, and repeated return-to-menu teardown.
 - Keyboard/gamepad harness: dedicated input mappings, White/Black-relative movement, activation/cancellation, UI-focus guarding, cursor visibility, and mouse coexistence.
-- Responsive HUD harness: 53 assertions at 960×600, 1280×800, and 1600×900, including active/ended/disconnected actions, leave confirmation, overlay cleanup, menu focus, and accessibility metadata.
-- Session teardown harness: 42 assertions across idle/local/Steam teardown, late callbacks, repeated calls, state reset, and the single-leave-lobby guarantee.
-- Two Godot processes over ENet: legal White/Black reply exchange plus verification that Black's filtered snapshot omits the hidden White pawn.
-- Main-scene headless smoke test and shell syntax checks.
+- Responsive HUD harness: 67 assertions at 960×600, 1280×800, and 1600×900, including active/ended/disconnected actions, first-match guidance, lobby state, persistent draw intent, leave confirmation, overlay cleanup, menu focus, and accessibility metadata.
+- Session teardown harness: 60 assertions across idle/local/Steam teardown, late callbacks, repeated calls, identity/recovery state reset, and the single-leave-lobby guarantee.
+- Settings and Steam lifecycle seams: 16 ConfigFile coercion/round-trip assertions and 58 bounded-protocol, metadata, authenticated-identity, callback, failure-recovery, and local-token assertions.
+- Three Godot processes over ENet: initial identity, disconnect, same-token reconnect, legal White/Black reply, generic rejection of malformed/oversized/invalid-shape/duplicate packets, and verification that Black's filtered snapshot omits the hidden White pawn.
+- Main-scene headless smoke, shell syntax/diff checks, twelve real-render golden cases, and a bounded deterministic state/performance soak.
 
 Canonical perft fixtures were cross-checked against the published engine test vectors in [Stellar's perft configuration](https://www.git.dimitrijedobrota.com/stellar/eval/file/src/perft/CMakeLists.txt.html).
 
@@ -64,11 +81,11 @@ Strengths:
 
 Remaining risks and recommended improvements, in priority order:
 
-1. Bind Steam reconnection to the authenticated Steam identity and certify lobby/invite/reconnect behavior with two real accounts. The local transport validates sequencing and match IDs, but the production extensions were unavailable here.
-2. Exercise the mappings with physical keyboard/gamepad hardware and verify the polite live region with a macOS screen reader. Automated input/accessibility-contract coverage cannot certify those device integrations.
-3. Add an explicit persistent draw-offer banner and optional handoff countdown/audio cue so pass-device intent remains obvious away from the response buttons.
-4. Add pixel-diff screenshot automation at White, Black, promotion, handoff, reduced-motion, compact, and wide states. This pass captures and manually inspects the real scenes but does not set a golden-image threshold.
-5. Verify higher UI scale, packaged exports, sustained impairment, and long-session performance before a public release.
+1. Run the packaged Steam path with two real accounts and compatible 4.7.1 extensions/templates. The identity and lifecycle implementation is locally seam-tested, but real callback ordering, overlay invitations, metadata propagation, and account mismatch remain uncertified.
+2. Exercise the mappings with physical keyboard/gamepad hardware and verify the filtered live regions/focus order with macOS VoiceOver. Automated contracts cannot certify those device integrations.
+3. Install official 4.7.1 export templates, build the unsigned artifact, then complete signing, notarization, clean-account smoke, and Steam dependency validation.
+4. Execute the real 100/125/150/200% OS scale matrix, isolated impairment profiles, and 60-minute rendered hot-seat/two-process performance runs.
+5. Keep the prepared Figma audit board deferred until these gameplay integrity, accessibility, networking, and export gates pass.
 
 ## Evidence and limits
 
@@ -76,4 +93,4 @@ Fresh captures are stored in [`docs/playtest/2026-08-10`](playtest/2026-08-10/RE
 
 The accessibility implementation follows Godot's stable [`Control` accessibility properties](https://docs.godotengine.org/en/stable/classes/class_control.html) and uses dedicated gameplay actions, consistent with Godot's [keyboard/controller navigation guidance](https://docs.godotengine.org/en/latest/tutorials/ui/gui_navigation.html).
 
-Not verified in this environment: GodotSteam binaries, Steam overlay/invites, two-account identity behavior, packaged exports, screen-reader output, a physical gamepad, higher UI scale, sustained network impairment, or long-session performance. The recurring macOS headless certificate warning did not occur in GUI captures and did not affect any pass result.
+Not verified in this environment: GodotSteam binaries, Steam overlay/invites, real two-account identity behavior, packaged exports/signing/notarization, screen-reader output, a physical gamepad, the full OS-scale matrix, sustained network impairment, or long-session rendered/network performance. The recurring macOS headless certificate warning did not occur in GUI captures and did not affect any pass result.

@@ -4,10 +4,15 @@ extends Node
 signal view_updated(view: Dictionary)
 signal notice(message: String)
 signal lobby_changed(label: String)
+signal recovery_available(state: Dictionary)
+signal steam_join_request_handled(result: Dictionary)
 
 const LOCAL_PORT := 29472
 const HOST_ID := "host"
 const GUEST_ID := "guest"
+const IDENTITY_NONE := "none"
+const IDENTITY_LOCAL_DEV_TOKEN := "local_dev_reconnect_token"
+const IDENTITY_STEAM_AUTHENTICATED := "steam_authenticated_transport"
 
 var protocol = preload("res://src/network/message_protocol.gd")
 var controller = preload("res://src/match/match_controller.gd").new()
@@ -24,11 +29,21 @@ var steam_peer: MultiplayerPeer
 var steam_lobby_id := 0
 var auto_ready := false
 var ready_sent := false
+var identity_strategy := IDENTITY_NONE
+var identity_to_player: Dictionary = {}
+var player_to_identity: Dictionary = {}
+var local_dev_reconnect_token := GUEST_ID
+var pending_steam_request_id := 0
+var lobby_label := "Not in a match"
+var recovery_state: Dictionary = {}
+var last_steam_join_request_result: Dictionary = {}
 
 
 func _ready() -> void:
-	steam_adapter = SteamAdapterScript.new()
-	add_child(steam_adapter)
+	if steam_adapter == null:
+		steam_adapter = SteamAdapterScript.new()
+	if steam_adapter.get_parent() == null:
+		add_child(steam_adapter)
 	steam_adapter.lobby_created.connect(_on_steam_lobby_created)
 	steam_adapter.lobby_joined.connect(_on_steam_lobby_joined)
 	steam_adapter.join_requested.connect(_on_steam_join_requested)
@@ -41,35 +56,49 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	if mode in ["hotseat", "enet_host", "steam_host"] and controller.phase == "active":
-		var changed := controller.tick(int(delta * 1000.0))
+		var changed := controller.tick(delta * 1000.0)
 		clock_broadcast_accumulator += delta
-		if changed and clock_broadcast_accumulator >= 0.25:
+		# Terminal state cannot wait for the next periodic snapshot: once the
+		# controller leaves active phase, no later process tick will rebroadcast it.
+		if changed and (controller.phase != "active" or clock_broadcast_accumulator >= 0.25):
 			clock_broadcast_accumulator = 0.0
 			_broadcast_views()
 
 
 func start_hotseat(options: Dictionary = {}) -> void:
 	_close_peer()
+	_clear_recovery()
 	mode = "hotseat"
 	local_player_id = HOST_ID
+	identity_strategy = IDENTITY_NONE
+	identity_to_player = {}
+	player_to_identity = {}
 	controller.configure(HOST_ID, GUEST_ID, options)
 	local_sequences = {HOST_ID: 0, GUEST_ID: 0}
 	ready_sent = false
 	_send_local_for(HOST_ID, "ready")
 	_send_local_for(GUEST_ID, "ready")
-	lobby_changed.emit("Local hot-seat")
+	_set_lobby_label("Local hot-seat")
 	_emit_hotseat_view()
 
 
 func host_local_pair(options: Dictionary = {}, ready_immediately := false) -> Dictionary:
+	var port_result := _local_port_from(options)
+	if not port_result.ok:
+		return {"ok": false, "error": "Local port must be between 1 and 65535."}
+	var port: int = port_result.port
 	_close_peer()
+	_clear_recovery()
 	var peer := ENetMultiplayerPeer.new()
-	var error := peer.create_server(LOCAL_PORT, 1)
+	var error := peer.create_server(port, 1)
 	if error != OK:
-		return {"ok": false, "error": "Could not host local game on port %d" % LOCAL_PORT}
+		return {"ok": false, "error": "Could not host local game on port %d" % port}
 	multiplayer.multiplayer_peer = peer
 	mode = "enet_host"
 	local_player_id = HOST_ID
+	identity_strategy = IDENTITY_LOCAL_DEV_TOKEN
+	identity_to_player = {"local-dev:%s" % HOST_ID: HOST_ID}
+	player_to_identity = {HOST_ID: "local-dev:%s" % HOST_ID}
 	auto_ready = ready_immediately
 	peer_to_player = {1: HOST_ID}
 	player_to_peer = {HOST_ID: 1}
@@ -78,23 +107,35 @@ func host_local_pair(options: Dictionary = {}, ready_immediately := false) -> Di
 	local_sequences = {HOST_ID: 0, GUEST_ID: 0}
 	if auto_ready:
 		_send_local_for(HOST_ID, "ready")
-	lobby_changed.emit("Local host · waiting on 127.0.0.1:%d" % LOCAL_PORT)
+	_set_lobby_label("Local host · waiting on 127.0.0.1:%d" % port)
 	_emit_host_view()
 	return {"ok": true}
 
 
-func join_local_pair(ready_immediately := false) -> Dictionary:
+func join_local_pair(ready_immediately := false, options: Dictionary = {}) -> Dictionary:
+	var port_result := _local_port_from(options)
+	if not port_result.ok:
+		return {"ok": false, "error": "Local port must be between 1 and 65535."}
+	var token_value = options.get("dev_reconnect_token", GUEST_ID)
+	if not token_value is String:
+		return {"ok": false, "error": "Local reconnect token is invalid."}
+	var reconnect_token: String = token_value
+	if reconnect_token.is_empty() or reconnect_token.to_utf8_buffer().size() > protocol.MAX_IDENTIFIER_BYTES or reconnect_token == HOST_ID:
+		return {"ok": false, "error": "Local reconnect token is invalid."}
 	_close_peer()
+	_clear_recovery()
 	var peer := ENetMultiplayerPeer.new()
-	var error := peer.create_client("127.0.0.1", LOCAL_PORT)
+	var error := peer.create_client("127.0.0.1", int(port_result.port))
 	if error != OK:
 		return {"ok": false, "error": "Could not connect to local host"}
 	multiplayer.multiplayer_peer = peer
 	mode = "enet_client"
 	local_player_id = GUEST_ID
+	identity_strategy = IDENTITY_LOCAL_DEV_TOKEN
+	local_dev_reconnect_token = reconnect_token
 	auto_ready = ready_immediately
 	ready_sent = false
-	lobby_changed.emit("Connecting to local host…")
+	_set_lobby_label("Connecting to local host…")
 	return {"ok": true}
 
 
@@ -103,29 +144,43 @@ func initialize_steam(app_id := 480) -> Dictionary:
 
 
 func host_steam(options: Dictionary = {}) -> Dictionary:
+	if mode != "idle":
+		return {"ok": false, "error": "Leave the current match before hosting another lobby."}
 	var initialized := initialize_steam(int(options.get("app_id", 480)))
 	if not initialized.ok:
 		return initialized
+	_clear_recovery()
 	mode = "steam_host_pending"
 	local_player_id = HOST_ID
+	identity_strategy = IDENTITY_STEAM_AUTHENTICATED
+	identity_to_player = {}
+	player_to_identity = {}
 	controller.configure(HOST_ID, GUEST_ID, options)
 	controller.players[GUEST_ID].connected = false
 	local_sequences = {HOST_ID: 0, GUEST_ID: 0}
 	ready_sent = false
-	steam_adapter.create_private_lobby()
-	lobby_changed.emit("Creating private Steam lobby…")
+	pending_steam_request_id = int(steam_adapter.create_private_lobby())
+	_set_lobby_label("Creating private Steam lobby…")
 	return {"ok": true}
 
 
 func join_steam_lobby(lobby_id: int) -> Dictionary:
+	if mode != "idle":
+		return {"ok": false, "error": "Leave the current match before joining another lobby."}
+	if lobby_id <= 0:
+		return {"ok": false, "error": "Steam lobby ID is invalid."}
 	var initialized := initialize_steam()
 	if not initialized.ok:
 		return initialized
+	_clear_recovery()
 	mode = "steam_client_pending"
 	local_player_id = GUEST_ID
+	identity_strategy = IDENTITY_STEAM_AUTHENTICATED
+	identity_to_player = {}
+	player_to_identity = {}
 	ready_sent = false
-	steam_adapter.join_lobby(lobby_id)
-	lobby_changed.emit("Joining Steam lobby %d…" % lobby_id)
+	pending_steam_request_id = int(steam_adapter.join_lobby(lobby_id))
+	_set_lobby_label("Joining Steam lobby %d…" % lobby_id)
 	return {"ok": true}
 
 
@@ -137,27 +192,10 @@ func invite_friend() -> void:
 ## Explicitly leaves the current match and returns this session to its idle state.
 ## This is the only session operation that leaves an active Steam lobby.
 func leave_match() -> void:
-	# Change modes before closing the peer so any queued disconnect callbacks are
-	# treated as teardown noise rather than as an opponent disconnect.
-	mode = "idle"
-	auto_ready = false
-	ready_sent = false
-	if steam_adapter != null:
-		steam_adapter.leave_lobby()
-	_close_peer()
-
-	local_player_id = ""
-	current_view = {}
-	local_sequences = {HOST_ID: 0, GUEST_ID: 0}
-	peer_to_player = {}
-	player_to_peer = {}
-	clock_broadcast_accumulator = 0.0
-	steam_peer = null
-	steam_lobby_id = 0
-	controller = preload("res://src/match/match_controller.gd").new()
-
+	_reset_to_idle(true)
+	_clear_recovery()
 	view_updated.emit(current_view)
-	lobby_changed.emit("Not in a match")
+	_set_lobby_label("Not in a match")
 
 
 func send_action(type: String, payload: Dictionary = {}) -> void:
@@ -202,20 +240,19 @@ func _server_action(packet_json: String) -> void:
 	if not multiplayer.is_server() or mode not in ["enet_host", "steam_host"]:
 		return
 	var transport_id := multiplayer.get_remote_sender_id()
-	var message: Dictionary = protocol.decode(packet_json)
-	var validation: Dictionary = protocol.validate(message)
-	if not validation.ok:
+	var decoded: Dictionary = protocol.decode_checked(packet_json)
+	if not decoded.ok:
 		_receive_notice.rpc_id(transport_id, "Request rejected")
 		return
+	var message: Dictionary = decoded.message
 	if message.type == "hello":
-		var requested := str(message.payload.get("token", GUEST_ID))
-		var logical_id := GUEST_ID if requested != HOST_ID else GUEST_ID
-		peer_to_player[transport_id] = logical_id
-		player_to_peer[logical_id] = transport_id
-		controller.players[logical_id].connected = true
-		controller.disconnected_remaining.erase(logical_id)
-		_receive_resume.rpc_id(transport_id, int(controller.last_sequence[logical_id]), controller.match_id)
-		_send_view_to(logical_id)
+		var claimed_token := str(message.payload.get("token", ""))
+		var binding := _bind_transport_to_player(transport_id, claimed_token)
+		if not binding.ok:
+			_receive_notice.rpc_id(transport_id, "Request rejected")
+			return
+		_receive_resume.rpc_id(transport_id, int(controller.last_sequence[GUEST_ID]), controller.match_id)
+		_send_view_to(GUEST_ID)
 		return
 	if not peer_to_player.has(transport_id):
 		_receive_notice.rpc_id(transport_id, "Request rejected")
@@ -223,7 +260,7 @@ func _server_action(packet_json: String) -> void:
 	var player_id: String = peer_to_player[transport_id]
 	var response: Dictionary = controller.handle_action(player_id, message)
 	if not response.ok:
-		_receive_notice.rpc_id(transport_id, str(response.error))
+		_receive_notice.rpc_id(transport_id, "Move rejected" if message.type == "move" else "Request rejected")
 	_broadcast_views()
 
 
@@ -294,7 +331,7 @@ func _emit_hotseat_view() -> void:
 
 func _on_peer_connected(peer_id: int) -> void:
 	if mode in ["enet_host", "steam_host"]:
-		lobby_changed.emit("Opponent connected · awaiting ready")
+		_set_lobby_label("Opponent connected · awaiting ready")
 
 
 func _on_peer_disconnected(peer_id: int) -> void:
@@ -309,15 +346,16 @@ func _on_peer_disconnected(peer_id: int) -> void:
 func _on_connected_to_server() -> void:
 	if mode not in ["enet_client", "steam_client"]:
 		return
-	lobby_changed.emit("Connected · awaiting ready")
-	var hello := protocol.action("hello", "", 0, {"token": GUEST_ID})
+	_set_lobby_label("Connected · awaiting ready")
+	var hello_payload := {"token": local_dev_reconnect_token} if mode == "enet_client" else {}
+	var hello := protocol.action("hello", "", 0, hello_payload)
 	_server_action.rpc_id(1, protocol.encode(hello))
 
 
 func _on_connection_failed() -> void:
-	if mode not in ["enet_client", "steam_client_pending", "steam_client"]:
+	if mode not in ["enet_client", "steam_client"]:
 		return
-	notice.emit("Connection failed.")
+	_recover_from_failure("Connection failed.", "Not in a match · connection failed", mode.begins_with("steam_"))
 
 
 func _on_server_disconnected() -> void:
@@ -329,40 +367,150 @@ func _on_server_disconnected() -> void:
 	notice.emit("The lobby host disconnected.")
 
 
-func _on_steam_lobby_created(connect_status: int, lobby_id: int) -> void:
-	if mode != "steam_host_pending":
+func _on_steam_lobby_created(connect_status: int, lobby_id: int, request_id: int) -> void:
+	if mode != "steam_host_pending" or request_id != pending_steam_request_id:
 		return
+	pending_steam_request_id = 0
 	if connect_status != 1:
-		notice.emit("Steam could not create the lobby.")
+		_recover_from_failure("Steam could not create the lobby.", "Not in a match · lobby creation failed", true)
 		return
 	steam_lobby_id = lobby_id
 	var peer_result: Dictionary = steam_adapter.create_host_peer()
 	if not peer_result.ok:
-		notice.emit("Steam networking host failed (%d)." % peer_result.error_code)
+		_recover_from_failure("Steam networking could not start.", "Not in a match · networking failed", true)
 		return
 	steam_peer = peer_result.peer
+	var host_identity := str(steam_adapter.local_authenticated_identity())
+	if host_identity.is_empty():
+		_recover_from_failure("Steam identity could not be verified.", "Not in a match · identity unavailable", true)
+		return
+	identity_to_player[host_identity] = HOST_ID
+	player_to_identity[HOST_ID] = host_identity
 	multiplayer.multiplayer_peer = steam_peer
 	mode = "steam_host"
-	lobby_changed.emit("Private Steam lobby %d" % lobby_id)
+	_set_lobby_label("Private Steam lobby %d" % lobby_id)
 	_emit_host_view()
 
 
-func _on_steam_lobby_joined(lobby_id: int, response: int) -> void:
-	if response != 1 or mode != "steam_client_pending":
+func _on_steam_lobby_joined(lobby_id: int, response: int, request_id: int) -> void:
+	if mode != "steam_client_pending" or request_id != pending_steam_request_id:
+		return
+	pending_steam_request_id = 0
+	if response != 1:
+		_recover_from_failure("Steam could not join the lobby.", "Not in a match · lobby join failed", true)
+		return
+	var metadata_result: Dictionary = steam_adapter.validate_lobby_metadata(lobby_id)
+	if not metadata_result.ok:
+		_recover_from_failure("This Steam lobby is not compatible with Fog Chess.", "Not in a match · incompatible lobby", true)
 		return
 	steam_lobby_id = lobby_id
 	var peer_result: Dictionary = steam_adapter.create_client_peer()
 	if not peer_result.ok:
-		notice.emit("Steam networking connection failed (%d)." % peer_result.error_code)
+		_recover_from_failure("Steam networking could not connect.", "Not in a match · networking failed", true)
 		return
 	steam_peer = peer_result.peer
 	multiplayer.multiplayer_peer = steam_peer
 	mode = "steam_client"
-	lobby_changed.emit("Steam lobby %d" % lobby_id)
+	_set_lobby_label("Steam lobby %d" % lobby_id)
 
 
 func _on_steam_join_requested(lobby_id: int) -> void:
-	join_steam_lobby(lobby_id)
+	last_steam_join_request_result = join_steam_lobby(lobby_id)
+	steam_join_request_handled.emit(last_steam_join_request_result.duplicate(true))
+
+
+## Binds ENet only through an explicitly development-scoped reconnect token.
+## Steam ignores that packet field and derives identity from SteamMultiplayerPeer.
+func _bind_transport_to_player(transport_id: int, claimed_token: String) -> Dictionary:
+	if not controller.players.has(GUEST_ID):
+		return {"ok": false}
+	var identity := _transport_identity(transport_id, claimed_token)
+	if identity.is_empty():
+		return {"ok": false}
+	if player_to_peer.has(GUEST_ID) and int(player_to_peer[GUEST_ID]) != transport_id:
+		return {"ok": false}
+	if identity_to_player.has(identity):
+		if str(identity_to_player[identity]) != GUEST_ID:
+			return {"ok": false}
+	elif player_to_identity.has(GUEST_ID):
+		# The guest slot is durable for the lifetime of the match. A different
+		# authenticated Steam account (or local dev token) cannot reclaim it.
+		return {"ok": false}
+	else:
+		identity_to_player[identity] = GUEST_ID
+		player_to_identity[GUEST_ID] = identity
+	peer_to_player[transport_id] = GUEST_ID
+	player_to_peer[GUEST_ID] = transport_id
+	if not controller.reconnect_player(GUEST_ID):
+		controller.players[GUEST_ID].connected = true
+		controller.disconnected_remaining.erase(GUEST_ID)
+	return {"ok": true, "player_id": GUEST_ID, "identity": identity}
+
+
+func _transport_identity(transport_id: int, claimed_token: String) -> String:
+	if identity_strategy == IDENTITY_STEAM_AUTHENTICATED:
+		return str(steam_adapter.authenticated_identity_for_peer(steam_peer, transport_id))
+	if identity_strategy == IDENTITY_LOCAL_DEV_TOKEN:
+		if claimed_token.is_empty() or claimed_token == HOST_ID:
+			return ""
+		if claimed_token.to_utf8_buffer().size() > protocol.MAX_IDENTIFIER_BYTES:
+			return ""
+		return "local-dev:%s" % claimed_token
+	return ""
+
+
+func _local_port_from(options: Dictionary) -> Dictionary:
+	var port_value = options.get("local_port", LOCAL_PORT)
+	if not port_value is int:
+		return {"ok": false}
+	var port: int = port_value
+	return {"ok": port >= 1 and port <= 65535, "port": port}
+
+
+func _recover_from_failure(message: String, label: String, leave_steam: bool) -> void:
+	_reset_to_idle(leave_steam)
+	recovery_state = {"recoverable": true, "message": message, "lobby_label": label}
+	view_updated.emit(current_view)
+	_set_lobby_label(label)
+	notice.emit(message)
+	recovery_available.emit(recovery_state.duplicate(true))
+
+
+func _clear_recovery() -> void:
+	recovery_state = {}
+
+
+func _reset_to_idle(leave_steam: bool) -> void:
+	# Change modes before closing the peer so any queued disconnect callbacks are
+	# treated as teardown noise rather than as an opponent disconnect.
+	mode = "idle"
+	auto_ready = false
+	ready_sent = false
+	pending_steam_request_id = 0
+	if leave_steam and steam_adapter != null:
+		steam_adapter.leave_lobby()
+	if steam_peer != null and steam_peer != multiplayer.multiplayer_peer:
+		steam_peer.close()
+	_close_peer()
+	local_player_id = ""
+	current_view = {}
+	local_sequences = {HOST_ID: 0, GUEST_ID: 0}
+	peer_to_player = {}
+	player_to_peer = {}
+	identity_strategy = IDENTITY_NONE
+	identity_to_player = {}
+	player_to_identity = {}
+	local_dev_reconnect_token = GUEST_ID
+	clock_broadcast_accumulator = 0.0
+	steam_peer = null
+	steam_lobby_id = 0
+	last_steam_join_request_result = {}
+	controller = preload("res://src/match/match_controller.gd").new()
+
+
+func _set_lobby_label(label: String) -> void:
+	lobby_label = label
+	lobby_changed.emit(label)
 
 
 func _close_peer() -> void:

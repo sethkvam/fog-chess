@@ -8,23 +8,19 @@ Use Godot 4.7.1. The launch and test scripts enforce this exact migration contra
 
 ```bash
 ./go.sh
-./scripts/test.sh
-./scripts/test_drag.sh
-./scripts/test_playtest.sh
-./scripts/test_keyboard_navigation.sh
-./scripts/test_responsive_hud.sh
-./scripts/test_session_teardown.sh
-./scripts/test_network.sh
+./scripts/validate.sh
 ./scripts/run_local_pair.sh
 ```
 
 `./go.sh` can be run from any directory and forwards extra arguments to Godot, for example `./go.sh --editor` or `./go.sh --headless --quit-after 5`.
 
-Default launch is local hot-seat with the board filtered for the side to move. In a local pair, one window is white/host and the other is black/client; both use the same reliable action packets and per-player snapshots as Steam.
+`./scripts/validate.sh` is the canonical local and CI gate. It runs rules/fog security, drag/click, keyboard/gamepad mappings, gameplay/privacy, responsive HUD, teardown, settings, Steam lifecycle seams, a three-process ENet reconnect/security exchange, main-scene smoke, shell syntax, and whitespace checks. On macOS, run `./scripts/capture_visual_baselines.sh --check` as the renderer-pinned visual gate. `FOG_VALIDATE_EXTENDED=1 ./scripts/validate.sh` also runs the deterministic state/performance soak.
 
-Controls: click a piece to show its destinations, then click a highlighted square—or drag and drop the piece directly. For keyboard or gamepad play, use the arrow keys / WASD / D-pad to move the cyan board cursor, `Enter` / `Space` / gamepad A to select or move, and `Escape` / gamepad B to clear the cursor. Right-drag to orbit, scroll to zoom, and press `F` to flip. Promotion presents a piece choice. The HUD contains draw, resign, rematch, reduced-motion, and a confirmed Main menu action.
+Default launch is local hot-seat. Every initial view, turn change, draw response, and rematch is held behind an explicit pass-device screen; the incoming board, status, history, focus targets, and accessibility live regions are not presented until the receiving player chooses **Reveal**. In a local pair, one window is white/host and the other is black/client; both use the same reliable action packets and per-player snapshots as Steam.
 
-Local hot-seat automatically conceals and flips the board between turns; pass the device, then reveal the next player's filtered view. Promotion blocks other board input, supports keyboard focus, and can be cancelled with `Escape`. The HUD reflows at compact, target, and wide window sizes, and returning to the menu explicitly closes the active ENet/Steam peer and lobby before restoring the preview board.
+Controls: click a piece to show its destinations, then click a highlighted square—or drag and drop the piece directly. For keyboard or gamepad play, use the arrow keys / WASD / D-pad to move the cyan board cursor, `Enter` / `Space` / gamepad A to select or move, and `Escape` / gamepad B to clear the cursor. Right-drag to orbit, scroll to zoom, and press `F` to flip. Promotion presents a piece choice. **How to play** explains fog-safe highlights and generic rejections. Settings persist reduced motion, audio level/mute, graphics preference, and the independent handoff cue preference in `user://settings.cfg`.
+
+Local hot-seat automatically conceals and flips the board between turns; pass the device, then reveal the next player's filtered view. A persistent banner keeps draw-response intent visible after reveal, and the generic handoff tone can be disabled independently. Promotion blocks other board input, supports keyboard focus, and can be cancelled with `Escape`. The HUD reflows at compact, target, wide, 150%, and 200% UI-scale test cases; oversized rail/explanation content scrolls, and extreme-scale actions use a reachable horizontal strip. Returning to the menu explicitly closes the active ENet/Steam peer and lobby before restoring the preview board.
 
 Hidden squares use layered procedural fog: a dense veil, irregular translucent billows, and feathered mist share world-space noise so the result reads as one slowly moving fog bank. Reduced motion freezes both shader drift and vertical movement. This is presentation only—hidden pieces remain absent from the player's filtered snapshot.
 
@@ -32,15 +28,17 @@ Hidden squares use layered procedural fog: a dense veil, irregular translucent b
 
 1. Install GodotSteam and Steam MultiplayerPeer GDExtensions built for Godot 4.7.1 and matching 4.7.1 export templates.
 2. Replace App ID `480` only after the private Steam application is available. Keep `480` for Spacewar-only development.
-3. Run through Steam with the Steam client active. Use **Host Steam Game**, then **Invite Friend**. The second account accepts the overlay invitation.
-4. Test lobby creation/join, both colors, move rejection, clocks, a temporary reconnect, host disconnect, rematch, and invitation launch via `+connect_lobby` before release.
+3. Run through Steam with the Steam client active. Use **Host Steam Game**, then **Invite Friend**. Raw lobby-ID entry is intentionally under **Advanced / development connection**.
+4. Test lobby creation/join, both colors, move rejection, clocks, a temporary reconnect, identity mismatch, host disconnect, rematch, and invitation launch via `+connect_lobby` before release.
 
-The plugin is optional for local/headless work. If either Steam singleton or `SteamMultiplayerPeer` is absent, Steam buttons report setup guidance without breaking the project.
+Steam lobbies publish and validate `game=fog_chess` and protocol `version=1`. Reconnectable Steam slots derive identity from `SteamMultiplayerPeer`, not from action payloads; local ENet retains a separate development-only reconnect token. Pending create/join failures and stale callbacks return to a recoverable menu state. The plugin is optional for local/headless work. If either Steam singleton or `SteamMultiplayerPeer` is absent, Steam buttons report setup guidance without breaking the project.
 
 ## Security model
 
-The lobby owner is authoritative in this first peer-to-peer version. Guests never receive hidden state. The host process necessarily owns the complete board and could be modified by a malicious host; competitive anti-cheat requires replacing the peer adapter with a dedicated authority, which does not require changes to `ChessEngine`, `FogVisibility`, or `FilteredView`.
+The lobby owner is authoritative in this first peer-to-peer version. Guests never receive hidden state. Inbound action packets are bounded to 4 KiB, validated against action-specific shapes, sequenced, and answered with generic rejection text. The host process necessarily owns the complete board and could be modified by a malicious host; competitive anti-cheat requires replacing the peer adapter with a dedicated authority, which does not require changes to `ChessEngine`, `FogVisibility`, or `FilteredView`.
 
 See [docs/GAMEPLAY_SPEC.md](docs/GAMEPLAY_SPEC.md) for architecture, models, message design, milestones, and the leak-prevention method.
 
 See [docs/GODOT_4_7_1_MIGRATION.md](docs/GODOT_4_7_1_MIGRATION.md) for the engine migration decisions, compatibility review, and verification evidence.
+
+See [docs/RELEASE_READINESS.md](docs/RELEASE_READINESS.md) for the exact two-account Steam, controller, VoiceOver, UI-scale, packaged export/signing, impairment, and long-soak certification gates. A local unsigned macOS packaging check is available through `./scripts/export_local.sh` when matching 4.7.1 export templates are installed.

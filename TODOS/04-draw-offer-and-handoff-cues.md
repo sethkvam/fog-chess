@@ -1,7 +1,7 @@
 # Persistent draw offer and handoff cues
 
 - Priority: P1
-- Status: Open
+- Status: Implemented; manual audio/compact acceptance remains
 - Suggested owner: UI/gameplay
 
 ## Goal
@@ -25,3 +25,7 @@ Keep pass-device and draw-response intent obvious even when the player is lookin
 ## Handoff evidence
 
 Add active draw, compact, and handoff screenshots plus the relevant automated test commands.
+
+## Implemented evidence — August 11, 2026
+
+The responder gets a persistent named draw banner and both response actions after privacy reveal. Handoffs have an independent persisted cue preference and emit one generic tone per concealment transition; clock refreshes cannot repeat it. Playtest/responsive assertions pass, and reviewed `draw_offer.png` and `handoff.png` baselines cover the target layout. Real audio output and compact draw-response comfort remain a manual check.

@@ -1,5 +1,7 @@
 extends Node
 
+const TEST_SETTINGS_PATH := "/private/tmp/fog-playtest-settings.cfg"
+
 var MainScript = preload("res://src/presentation/main.gd")
 var EngineScript = preload("res://src/core/chess_engine.gd")
 var failures: Array[String] = []
@@ -11,10 +13,15 @@ var engine
 func _ready() -> void:
 	engine = EngineScript.new()
 	main = MainScript.new()
+	main.settings_path_override = TEST_SETTINGS_PATH
+	main.suppress_first_match_explanation = true
 	add_child(main)
 	await get_tree().process_frame
 	_test_standard_board_orientation()
+	_test_initial_hotseat_privacy()
 	_test_hotseat_draw_handoff()
+	_test_same_color_rematch_handoff()
+	_test_clock_terminal_view_is_immediate()
 	_test_promotion_blocks_board_input()
 	_test_clock_refresh_preserves_selection()
 	_test_keyboard_focus_description()
@@ -29,33 +36,91 @@ func _test_standard_board_orientation() -> void:
 	_check(a1_screen.x < h1_screen.x, "white-side camera shows files A through H from left to right")
 
 
+func _test_initial_hotseat_privacy() -> void:
+	var preview_signature: String = main._view_signature(main.board_view.current_view)
+	var previous_turn_text: String = main.hud.turn_label.text
+	main.session.start_hotseat({"base_ms": 10 * 60 * 1000, "white_player": "guest"})
+	_check(main.session.current_view.get("color", "") == "w", "hot-seat authority prepares White's initial filtered view")
+	_check(main.hud.is_handoff_visible(), "initial hot-seat entry is concealed before the first reveal")
+	_check(not main.hud.game_ui.visible and not main.hud.menu_panel.visible, "concealment removes underlying status and controls from visual and accessibility navigation")
+	_check(main._view_signature(main.board_view.current_view) == preview_signature, "initial concealed entry does not render the incoming filtered board")
+	_check(main.hud.turn_label.text == previous_turn_text, "initial concealed entry does not announce incoming turn status")
+	_check(main.pending_handoff_view.get("color", "") == "w", "initial concealment queues the correct receiving player")
+	main.queue_hotseat_view(main.session.current_view)
+	_check(main.hud.is_handoff_visible() and main.pending_handoff_view.get("color", "") == "w", "refreshing a concealed view leaves the handoff state stable")
+	main.hud.reveal_handoff()
+	_check(not main.hud.is_handoff_visible(), "explicit initial reveal opens the receiving player's board")
+	_check(main.hud.game_ui.visible and not main.hud.menu_panel.visible, "reveal restores only the receiving player's game UI")
+	_check(main.presented_view.get("color", "") == "w" and main.presented_view.get("phase", "") == "active", "initial reveal applies the queued active view")
+	main.hud.reveal_handoff()
+	_check(not main.hud.is_handoff_visible() and main.pending_handoff_view.is_empty(), "repeated reveal is idempotent")
+	main.session.start_hotseat({"base_ms": 0, "white_player": "random"})
+	_check(main.hud.is_handoff_visible(), "random color assignment starts concealed")
+	_check(main.session.controller.players.host.color != main.session.controller.players.guest.color, "random assignment gives opposite colors")
+	_check(main.pending_handoff_view.get("color", "") == "w", "random assignment still queues only the side-to-move view")
+	main.hud.reveal_handoff()
+
+
 func _test_hotseat_draw_handoff() -> void:
 	main.session.start_hotseat({"base_ms": 10 * 60 * 1000})
 	_check(main.session.current_view.get("color", "") == "w", "hot-seat starts on White's filtered view")
+	_check(main.hud.is_handoff_visible(), "a new hot-seat match re-enters through the privacy boundary")
+	main.hud.reveal_handoff()
 	main.reduced_motion = true
 	main.camera_controller.reduced_motion = true
+	var visible_turn_text: String = main.hud.turn_label.text
+	var visible_board_signature: String = main._view_signature(main.board_view.current_view)
 	main.session.send_action("offer_draw")
 	_check(main.session.current_view.get("color", "") == "b", "draw offer hands the filtered view to the opponent")
 	_check(main.hud.has_method("is_handoff_visible") and main.hud.call("is_handoff_visible"), "hot-seat conceals the next player's filtered board until reveal")
+	_check(main.hud.turn_label.text == visible_turn_text, "concealed draw response does not announce the incoming status")
+	_check(main._view_signature(main.board_view.current_view) == visible_board_signature, "concealed draw response does not render the incoming board")
 	var camera: Camera3D = main.camera_controller.camera
 	var h8_screen := camera.unproject_position(main.board_view._square_position(engine.square("h8")))
 	var a8_screen := camera.unproject_position(main.board_view._square_position(engine.square("a8")))
-	_check(h8_screen.x < a8_screen.x, "Black's hot-seat view is automatically oriented from the black side")
-	_check(main.hud.accept_draw_button.visible and main.hud.decline_draw_button.visible, "opponent sees draw response controls")
-	if main.hud.has_method("reveal_handoff"):
-		main.hud.call("reveal_handoff")
+	_check(h8_screen.x > a8_screen.x, "concealed draw response retains the previous player's orientation")
+	main.hud.reveal_handoff()
 	_check(not main.hud.is_handoff_visible(), "revealing a handoff returns control to the board")
+	h8_screen = camera.unproject_position(main.board_view._square_position(engine.square("h8")))
+	a8_screen = camera.unproject_position(main.board_view._square_position(engine.square("a8")))
+	_check(h8_screen.x < a8_screen.x, "Black's hot-seat view is oriented only after reveal")
+	_check(main.hud.accept_draw_button.visible and main.hud.decline_draw_button.visible, "opponent sees draw response controls only after reveal")
 	main.session.send_action("accept_draw")
 	_check(main.session.controller.phase == "ended", "hot-seat opponent can accept a draw")
 	_check(main.session.controller.result.get("reason", "") == "agreement", "accepted hot-seat draw records agreement")
 	main.session.send_action("rematch")
 	_check(main.session.controller.phase == "active", "hot-seat rematch starts without an unreachable second ready click")
-	if main.hud.is_handoff_visible():
-		main.hud.reveal_handoff()
+	_check(main.hud.is_handoff_visible(), "hot-seat rematch starts behind a fresh privacy handoff")
+	main.hud.reveal_handoff()
+
+
+func _test_same_color_rematch_handoff() -> void:
+	main.session.start_hotseat({"base_ms": 0, "white_player": "host"})
+	main.hud.reveal_handoff()
+	_check(main.presented_view.get("color", "") == "w", "White is revealed for same-color rematch setup")
+	main.session.send_action("resign")
+	_check(main.presented_view.get("phase", "") == "ended" and main.presented_view.get("color", "") == "w", "resigning player retains the ended view")
+	main.session.send_action("rematch")
+	_check(main.session.controller.phase == "active" and main.hud.is_handoff_visible(), "same-color rematch still requires a reveal")
+	_check(main.presented_view.get("phase", "") == "ended", "same-color rematch does not expose its active view early")
+	main.hud.reveal_handoff()
+	_check(main.presented_view.get("phase", "") == "active" and main.presented_view.get("color", "") == "w", "same-color rematch applies after reveal")
+
+
+func _test_clock_terminal_view_is_immediate() -> void:
+	main.session.start_hotseat({"base_ms": 1000, "white_player": "host"})
+	main.hud.reveal_handoff()
+	main.session.controller._clock_remaining_ms.w = 10.0
+	main.session.controller.clocks.w = 10
+	main.session.clock_broadcast_accumulator = 0.0
+	main.session._process(0.02)
+	_check(main.session.controller.phase == "ended", "sub-snapshot clock expiry ends authoritatively")
+	_check(main.presented_view.get("phase", "") == "ended" and main.presented_view.get("result", {}).get("reason", "") == "timeout", "terminal clock view publishes immediately without waiting for another active tick")
 
 
 func _test_promotion_blocks_board_input() -> void:
 	main.session.start_hotseat({"base_ms": 0})
+	main.hud.reveal_handoff()
 	main.pending_promotion = {"from": engine.square("a7"), "to": engine.square("a8")}
 	main.hud.request_promotion()
 	_check(not main._can_interact(), "promotion choice blocks conflicting board input")
@@ -71,6 +136,7 @@ func _test_promotion_blocks_board_input() -> void:
 func _test_clock_refresh_preserves_selection() -> void:
 	main.pending_promotion = {"from": -1, "to": -1}
 	main.session.start_hotseat({"base_ms": 10 * 60 * 1000})
+	main.hud.reveal_handoff()
 	main._select_piece(engine.square("e2"))
 	main.session.controller.tick(1200)
 	main.session._emit_hotseat_view()
@@ -80,6 +146,7 @@ func _test_clock_refresh_preserves_selection() -> void:
 
 func _test_keyboard_focus_description() -> void:
 	main.session.start_hotseat({"base_ms": 10 * 60 * 1000})
+	main.hud.reveal_handoff()
 	main.board_view._set_keyboard_focus(engine.square("e2"))
 	_check(main.hud.board_focus_live.text.contains("E2, White pawn"), "keyboard focus announces a fog-safe square and visible piece")
 	main._select_piece(engine.square("e2"))
@@ -88,7 +155,8 @@ func _test_keyboard_focus_description() -> void:
 
 
 func _test_return_to_menu() -> void:
-	main.hud.show_handoff("b")
+	main.session.start_hotseat({"base_ms": 0})
+	_check(main.hud.is_handoff_visible(), "return-to-menu test starts with a pending concealed view")
 	main.pending_promotion = {"from": engine.square("a7"), "to": engine.square("a8")}
 	main.move_pending = true
 	main.hud.leave_requested.emit()
@@ -97,10 +165,17 @@ func _test_return_to_menu() -> void:
 	_check(main.hud.in_menu and main.hud.menu_panel.visible, "confirmed Main menu returns to mode selection")
 	_check(main.board_view.current_view.get("phase", "") == "preview", "returning to menu restores the safe preview board")
 	_check(main.selected_square == -1 and main.candidates.is_empty() and not main.move_pending, "returning to menu clears pending board interaction")
+	_check(main.pending_handoff_view.is_empty(), "returning to menu discards the unrevealed filtered view")
 	_check(not main.hud.is_handoff_visible() and not main.hud.has_blocking_dialog(), "returning to menu clears blocking overlays")
 	_check(get_viewport().gui_get_focus_owner() == main.hud.menu_focus_target, "returning to menu focuses its primary action")
 	main._return_to_menu()
 	_check(main.session.mode == "idle" and main.hud.in_menu, "return-to-menu integration remains safe when repeated")
+	main.hud.enter_game()
+	main.session.steam_join_request_handled.emit({"ok": false, "error": "Invitation is no longer available."})
+	_check(not main.hud.in_menu and main.hud.toast_label.text.contains("no longer available"), "failed in-app Steam invitation remains visible without changing the active screen")
+	main._on_session_recovery({"lobby_label": "Not in a match · lobby join failed", "message": "Steam could not join the lobby."})
+	_check(main.hud.in_menu and main.board_view.current_view.get("phase", "") == "preview", "asynchronous Steam failure restores the safe menu preview")
+	_check(main.hud.menu_notice_label.visible and main.hud.menu_notice_label.text.contains("could not join"), "asynchronous Steam failure presents a recoverable menu error")
 
 
 func _check(condition: bool, label: String) -> void:
@@ -118,6 +193,9 @@ func _finish() -> void:
 		print("PLAYTEST_FAIL: %d of %d assertions" % [failures.size(), assertions])
 	main.queue_free()
 	await get_tree().process_frame
+	await get_tree().process_frame
+	if FileAccess.file_exists(TEST_SETTINGS_PATH):
+		DirAccess.remove_absolute(TEST_SETTINGS_PATH)
 	# Give the audio thread one short cycle to release any generated WAV playback
 	# stopped during Main/FogAudio teardown before the engine exits.
 	await get_tree().create_timer(0.05).timeout

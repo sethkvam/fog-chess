@@ -22,6 +22,10 @@ var observed_history_size := 0
 var last_board_signature := ""
 var move_pending := false
 var last_view_color := ""
+var presented_view: Dictionary = {}
+var pending_handoff_view: Dictionary = {}
+var settings_path_override := ""
+var suppress_first_match_explanation := false
 
 
 func _ready() -> void:
@@ -44,10 +48,14 @@ func _ready() -> void:
 	session.view_updated.connect(_on_view_updated)
 	session.notice.connect(_on_notice)
 	session.lobby_changed.connect(_on_lobby_changed)
+	session.recovery_available.connect(_on_session_recovery)
+	session.steam_join_request_handled.connect(_on_steam_join_request_handled)
 	hud = HudScript.new()
 	add_child(hud)
-	hud.build()
+	hud.build(settings_path_override, suppress_first_match_explanation)
 	_connect_hud()
+	reduced_motion = hud.reduced_motion
+	camera_controller.reduced_motion = reduced_motion
 	_show_preview()
 	_handle_launch_arguments()
 
@@ -120,11 +128,12 @@ func _connect_hud() -> void:
 	hud.promotion_chosen.connect(_on_promotion_chosen)
 	hud.promotion_cancelled.connect(_on_promotion_cancelled)
 	hud.leave_requested.connect(_return_to_menu)
+	hud.handoff_revealed.connect(_on_handoff_revealed)
 	hud.reduced_motion_changed.connect(func(enabled: bool):
 		reduced_motion = enabled
 		camera_controller.reduced_motion = enabled
-		if not session.current_view.is_empty():
-			board_view.set_view(session.current_view, enabled)
+		if not presented_view.is_empty():
+			board_view.set_view(presented_view, enabled)
 	)
 	hud.flip_requested.connect(camera_controller.flip_board)
 
@@ -133,6 +142,10 @@ func _return_to_menu() -> void:
 	# Tear down transport/lobby state before rebuilding the local preview so no
 	# queued network callback can repopulate a view after the player leaves.
 	session.leave_match()
+	_reset_presentation_to_menu()
+
+
+func _reset_presentation_to_menu() -> void:
 	selected_square = -1
 	candidates.clear()
 	pending_promotion = {"from": -1, "to": -1}
@@ -140,6 +153,8 @@ func _return_to_menu() -> void:
 	observed_history_size = 0
 	last_board_signature = ""
 	last_view_color = ""
+	presented_view = {}
+	pending_handoff_view = {}
 	board_view.cancel_drag()
 	board_view.clear_highlights()
 	board_view.clear_keyboard_focus()
@@ -150,10 +165,24 @@ func _return_to_menu() -> void:
 	hud.show_menu()
 
 
+func _on_session_recovery(state: Dictionary) -> void:
+	_reset_presentation_to_menu()
+	hud.set_lobby_label(str(state.get("lobby_label", "Not in a match")))
+	hud.show_notice(str(state.get("message", "The connection could not be completed.")))
+
+
+func _on_steam_join_request_handled(result: Dictionary) -> void:
+	if result.get("ok", false):
+		hud.enter_game()
+	else:
+		hud.show_notice(str(result.get("error", "The Steam invitation could not be opened.")))
+
+
 func _show_preview() -> void:
 	var engine = ChessEngineScript.new()
 	var preview: Dictionary = filtered.for_player(engine.new_game(), "w", {"phase": "preview"})
-	board_view.set_view(preview)
+	board_view.set_view(preview, reduced_motion)
+	presented_view = preview.duplicate(true)
 	last_board_signature = _view_signature(preview)
 
 
@@ -162,27 +191,94 @@ func _handle_launch_arguments() -> void:
 	for user_arg in OS.get_cmdline_user_args():
 		if not args.has(user_arg):
 			args.append(user_arg)
+	var local_port := _launch_local_port(args)
 	if args.has("--local-host"):
-		var response: Dictionary = session.host_local_pair({"base_ms": 10 * 60 * 1000, "increment_ms": 5000}, true)
+		var response: Dictionary = session.host_local_pair({"base_ms": 10 * 60 * 1000, "increment_ms": 5000, "local_port": local_port}, true)
 		if response.ok:
+			print("LOCAL_PAIR_READY port=%d" % local_port)
 			hud.enter_game()
+		else:
+			hud.show_notice(response.error)
 	elif args.has("--hotseat"):
 		session.start_hotseat({"base_ms": 10 * 60 * 1000, "increment_ms": 5000})
 	elif args.has("--local-client"):
-		var response: Dictionary = session.join_local_pair(true)
+		var response: Dictionary = session.join_local_pair(true, {"local_port": local_port})
 		if response.ok:
 			hud.enter_game()
+		else:
+			hud.show_notice(response.error)
 	else:
 		for index in range(args.size() - 1):
-			if args[index] == "+connect_lobby" and str(args[index + 1]).is_valid_int():
-				session.join_steam_lobby(int(args[index + 1]))
-				hud.enter_game()
+			if args[index] != "+connect_lobby":
+				continue
+			if not str(args[index + 1]).is_valid_int():
+				hud.show_notice("Steam lobby ID is invalid.")
 				break
+			var response: Dictionary = session.join_steam_lobby(int(args[index + 1]))
+			if response.ok:
+				hud.enter_game()
+			else:
+				hud.show_notice(response.error)
+			break
+
+
+func _launch_local_port(args: PackedStringArray) -> int:
+	for argument in args:
+		if argument.begins_with("--local-port="):
+			var value := argument.trim_prefix("--local-port=")
+			return int(value) if value.is_valid_int() else 0
+	return session.LOCAL_PORT
 
 
 func _on_view_updated(view: Dictionary) -> void:
+	if view.is_empty():
+		return
+	if session.mode == "hotseat" and _hotseat_view_requires_handoff(view):
+		queue_hotseat_view(view)
+		return
+	_apply_presented_view(view)
+
+
+func _hotseat_view_requires_handoff(view: Dictionary) -> bool:
+	if not pending_handoff_view.is_empty() or hud.is_handoff_visible():
+		return true
+	if view.get("phase", "") != "active":
+		return false
+	if str(view.get("match_id", "")) != str(presented_view.get("match_id", "")):
+		return true
+	if presented_view.get("phase", "") != "active":
+		return true
+	return str(view.get("color", "")) != str(presented_view.get("color", ""))
+
+
+func queue_hotseat_view(view: Dictionary) -> void:
+	var was_concealed: bool = not pending_handoff_view.is_empty() or hud.is_handoff_visible()
+	pending_handoff_view = view.duplicate(true)
+	selected_square = -1
+	candidates.clear()
+	move_pending = false
+	board_view.cancel_drag()
+	board_view.clear_highlights()
+	board_view.clear_keyboard_focus()
+	hud.set_board_focus_description("")
+	if not was_concealed:
+		hud.show_handoff(str(view.get("color", "w")))
+		if hud.handoff_cues_enabled():
+			audio.play_handoff()
+
+
+func _on_handoff_revealed() -> void:
+	if pending_handoff_view.is_empty():
+		hud.complete_handoff_reveal()
+		return
+	var revealed_view := pending_handoff_view.duplicate(true)
+	pending_handoff_view = {}
+	_apply_presented_view(revealed_view)
+	hud.complete_handoff_reveal()
+
+
+func _apply_presented_view(view: Dictionary) -> void:
 	var next_color := str(view.get("color", ""))
-	var color_changed := not last_view_color.is_empty() and next_color != last_view_color
 	if next_color != last_view_color:
 		camera_controller.orient_for_color(next_color)
 		board_view.orient_coordinates(next_color)
@@ -201,17 +297,14 @@ func _on_view_updated(view: Dictionary) -> void:
 		board_view.set_view(view, reduced_motion)
 		last_board_signature = board_signature
 	hud.update_view(view)
-	if session.mode == "hotseat" and color_changed and view.get("phase", "") == "active":
-		hud.show_handoff(next_color)
-	elif view.get("phase", "") != "active" and hud.is_handoff_visible():
-		hud.reveal_handoff()
+	presented_view = view.duplicate(true)
 	last_view_color = next_color
 
 
 func _on_square_pressed(square: int) -> void:
 	if not _can_interact() or move_pending:
 		return
-	var view: Dictionary = session.current_view
+	var view: Dictionary = presented_view
 	var code := _piece_at(view, square)
 	if not code.is_empty() and code[0] == view.color:
 		_select_piece(square)
@@ -221,7 +314,7 @@ func _on_square_pressed(square: int) -> void:
 func _on_square_clicked(square: int) -> void:
 	if not _can_interact() or move_pending:
 		return
-	var view: Dictionary = session.current_view
+	var view: Dictionary = presented_view
 	var code := _piece_at(view, square)
 	if not code.is_empty() and code[0] == view.color:
 		if selected_square != square:
@@ -241,10 +334,10 @@ func _on_piece_dropped(from_square: int, to_square: int) -> void:
 
 
 func _on_board_keyboard_focus_changed(square: int) -> void:
-	if square < 0 or session.current_view.is_empty():
+	if square < 0 or presented_view.is_empty():
 		hud.set_board_focus_description("")
 		return
-	var view: Dictionary = session.current_view
+	var view: Dictionary = presented_view
 	var square_name := str(ChessEngineScript.new().square_name(square)).to_upper()
 	var piece_code := _piece_at(view, square)
 	var description := "%s, fogged square" % square_name
@@ -262,16 +355,16 @@ func _on_board_keyboard_focus_changed(square: int) -> void:
 
 
 func _can_interact() -> bool:
-	if hud.in_menu or hud.has_blocking_dialog() or int(pending_promotion.get("from", -1)) >= 0 or session.current_view.is_empty():
+	if hud.in_menu or hud.has_blocking_dialog() or int(pending_promotion.get("from", -1)) >= 0 or presented_view.is_empty():
 		return false
-	var view: Dictionary = session.current_view
+	var view: Dictionary = presented_view
 	if view.get("phase", "") != "active" or view.get("turn", "") != view.get("color", ""):
 		return false
 	return true
 
 
 func _select_piece(square: int) -> void:
-	var view: Dictionary = session.current_view
+	var view: Dictionary = presented_view
 	if selected_square != square:
 		audio.play_ui()
 	selected_square = square
@@ -282,7 +375,7 @@ func _select_piece(square: int) -> void:
 func _attempt_destination(square: int) -> bool:
 	if selected_square < 0:
 		return false
-	var view: Dictionary = session.current_view
+	var view: Dictionary = presented_view
 	var selected_code := _piece_at(view, selected_square)
 	var pawn_diagonal_attempt := false
 	if selected_code.ends_with("P"):

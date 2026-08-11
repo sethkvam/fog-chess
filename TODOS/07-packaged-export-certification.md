@@ -1,7 +1,7 @@
 # Packaged export certification
 
 - Priority: P1
-- Status: Open
+- Status: Preset and preflight implemented; blocked on templates/signing
 - Suggested owner: Release engineering
 
 ## Goal
@@ -26,3 +26,7 @@ Verify that packaged macOS development exports behave like the tested editor/hea
 ## Handoff evidence
 
 Add the export preset names, exact commands, tested artifact hashes, and platform limitations to the release notes/runbook.
+
+## Implemented evidence — August 11, 2026
+
+`export_presets.cfg` and `./scripts/export_local.sh` provide an unsigned macOS development-export path with exact Godot/version/template checks and honest signing/notarization boundaries. Preflight stopped because matching 4.7.1 templates are not installed; no app, hash, package smoke, signing, or notarization result exists yet. Continue with Gate D in `docs/RELEASE_READINESS.md`.

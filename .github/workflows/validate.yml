@@ -1,0 +1,34 @@
+name: Validate
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GODOT_VERSION: 4.7.1
+      GODOT_RELEASE: 4.7.1-stable
+      GODOT_ARCHIVE: Godot_v4.7.1-stable_linux.x86_64.zip
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install official Godot 4.7.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          release_url="https://github.com/godotengine/godot/releases/download/${GODOT_RELEASE}"
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/$GODOT_ARCHIVE" "$release_url/$GODOT_ARCHIVE"
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/SHA512-SUMS.txt" "$release_url/SHA512-SUMS.txt"
+          grep -E "[ *]${GODOT_ARCHIVE}\$" "$RUNNER_TEMP/SHA512-SUMS.txt" | (cd "$RUNNER_TEMP" && sha512sum --check -)
+          unzip -q "$RUNNER_TEMP/$GODOT_ARCHIVE" -d "$RUNNER_TEMP/godot"
+          chmod +x "$RUNNER_TEMP/godot/Godot_v${GODOT_RELEASE}_linux.x86_64"
+          echo "GODOT_BIN=$RUNNER_TEMP/godot/Godot_v${GODOT_RELEASE}_linux.x86_64" >> "$GITHUB_ENV"
+
+      - name: Validate repository
+        run: ./scripts/validate.sh
