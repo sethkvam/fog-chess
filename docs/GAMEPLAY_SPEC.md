@@ -10,10 +10,13 @@ The authoritative rules are orthodox chess plus the aligned dungeon floor. When 
 
 Orthodox check/checkmate/stalemate, castling through unattacked squares, repetition, and the fifty-move rule remain authoritative. A king may use the dungeon; the combined match layer evaluates check and legal replies across both floors. Because even a lone king can descend and win a deathmatch, orthodox bare-king and minor-piece inventories are not dead positions in this variant and retain winning material for timeout adjudication. Match actions also cover draw offers, resignation, exact fractional clock accumulation, reconnect grace, first-terminal clock/disconnect adjudication, and rematches.
 
+During remote ENet or Steam play, a player waiting on the opponent may optionally open the client-only Duck Break shooting game. Waiting eligibility only exposes an entry button; the game never auto-opens and requires explicit button activation. **Back to board**, Escape, or gamepad B leaves it voluntarily while preserving re-entry for the rest of the waiting turn. Its targets, score, timing, input, and lifecycle are local presentation state: the game closes as soon as the local chess turn begins and cannot affect authoritative rules, clocks, protocol, history, or outcomes. Hot-seat omits it because only the active player owns the shared screen.
+
 ## Project structure
 
 ```text
 src/core/          ChessEngine, DungeonRules, DeathmatchRules, FogVisibility, FilteredView
+src/minigame/      Pure client-only DuckBreakRules
 src/match/         Authoritative MatchController
 src/network/       shared protocol, transport session, Steam lobby adapter
 src/presentation/  3D board, pieces, fog and camera
@@ -29,6 +32,7 @@ The deep modules and their interfaces are:
 - `FilteredView`: `for_player(match, color)` and `presentation_candidates(view, square)`. It is the disclosure seam.
 - `DungeonRules`: `new_state`, `descend`, `move_piece`, `ascend`, `legal_moves`, and `projection`. It owns lower-floor geometry, entry balance, ascent, and safe dungeon projection.
 - `DeathmatchRules`: `begin`, `tick`, `strike`, `cancel`, and `projection`. It owns authoritative timing, attempts, modifiers, and immutable clash resolution.
+- `DuckBreakRules`: `new_state`, `tick`, `shoot`, and `summary`. It owns deterministic local target, scoring, ammunition, and reload behavior without importing chess or networking modules.
 - `MatchController`: `configure`, `handle_action`, `tick(delta_ms: float)`, and `view_for`. It owns complete state, sequencing, fractional authoritative clocks with integer snapshots, lifecycle, and reconnect state.
 - `NetworkSession`: swaps ENet and Steam peer adapters under one set of reliable RPC messages.
 
@@ -80,6 +84,7 @@ Only the host accepts actions. Version 2 adds bounded `descend`, `dungeon_move`,
 - Dungeon projections contain every friendly lower-floor piece and only currently visible enemies. Opponent counts, origins, hidden pieces, authoritative lower boards, and deathmatch survivor instructions are never serialized.
 - Network tests recursively scan snapshots for hidden square indices, hidden piece codes, FEN, internal history, and server-only fields.
 - Hot-seat presentation holds the incoming filtered snapshot outside the rendered and accessible UI tree until explicit reveal; board orientation, live status, focus, history, and move audio derive only from the last revealed view.
+- Duck Break receives one local Boolean availability decision rather than a chess snapshot. No target, seed, score, or timing field enters `PlayerView`, protocol messages, authoritative state, replay history, or match results.
 
 ## Milestones
 
@@ -92,4 +97,4 @@ Only the host accepts actions. Version 2 adds bounded `descend`, `dungeon_move`,
 
 ## Testing plan
 
-`scripts/validate.sh` is the canonical local/CI entry point. It covers rules and fog disclosure, exact clocks, presentation privacy, settings, input, responsive layout, teardown, bounded protocol/Steam lifecycle seams, main-scene smoke, and a readiness-driven three-process ENet reconnect/security exchange on a dynamic port. The macOS renderer-pinned golden suite is `scripts/capture_visual_baselines.sh --check`; deterministic state/performance soak is opt-in through `FOG_VALIDATE_EXTENDED=1`. Steam lobby/invite behavior still requires compatible packaged extensions, two Steam accounts, and a configured App ID. Those external gates are in `docs/RELEASE_READINESS.md`.
+`scripts/validate.sh` is the canonical local/CI entry point. It covers rules and fog disclosure, exact clocks, Duck Break's pure rules and waiting-only UI lifecycle, presentation privacy, settings, input, responsive layout, teardown, bounded protocol/Steam lifecycle seams, main-scene smoke, and a readiness-driven three-process ENet reconnect/security exchange on a dynamic port. The macOS renderer-pinned golden suite is `scripts/capture_visual_baselines.sh --check`; deterministic state/performance soak is opt-in through `FOG_VALIDATE_EXTENDED=1`. Steam lobby/invite behavior still requires compatible packaged extensions, two Steam accounts, and a configured App ID. Those external gates are in `docs/RELEASE_READINESS.md`.

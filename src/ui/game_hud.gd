@@ -2,6 +2,7 @@ class_name GameHUD
 extends CanvasLayer
 
 var UserSettingsScript = preload("res://src/ui/user_settings.gd")
+var DuckBreakScript = preload("res://src/ui/duck_break.gd")
 
 signal play_local(options: Dictionary)
 signal host_local(options: Dictionary)
@@ -28,6 +29,7 @@ var game_ui: Control
 var top_panel: PanelContainer
 var right_panel: PanelContainer
 var actions_panel: PanelContainer
+var actions_scroll: ScrollContainer
 var actions_flow: HBoxContainer
 var title_label: Label
 var turn_label: Label
@@ -53,6 +55,8 @@ var leave_button: Button
 var descend_button: Button
 var floor_toggle_button: Button
 var ascend_button: Button
+var duck_break_button: Button
+var duck_break
 var promotion_panel: PanelContainer
 var promotion_screen: ColorRect
 var settings_panel: PanelContainer
@@ -107,6 +111,7 @@ var deathmatch_marker_snapshot_value := 0.0
 var deathmatch_marker_snapshot_phase := 0.0
 var deathmatch_result_signature := ""
 var deathmatch_strike_available := false
+var duck_break_available := false
 
 
 func build(settings_path := "", suppress_first_match := false) -> void:
@@ -121,6 +126,7 @@ func build(settings_path := "", suppress_first_match := false) -> void:
 	_create_settings_panel()
 	_create_leave_confirmation()
 	_create_deathmatch_overlay()
+	_create_duck_break_overlay()
 	_create_handoff_screen()
 	get_viewport().size_changed.connect(_apply_responsive_layout)
 	_apply_responsive_layout()
@@ -151,6 +157,11 @@ func clear_overlays() -> void:
 		handoff_screen.visible = false
 	if deathmatch_screen != null:
 		deathmatch_screen.visible = false
+	if duck_break != null:
+		duck_break.set_available(false)
+	duck_break_available = false
+	if duck_break_button != null:
+		duck_break_button.visible = false
 	if toast_label != null:
 		toast_label.visible = false
 	if toast_tween != null and toast_tween.is_valid():
@@ -254,6 +265,33 @@ func set_descend_selection_available(available: bool) -> void:
 func set_ascend_selection_available(available: bool) -> void:
 	ascend_selection_available = available
 	_refresh_dungeon_presentation()
+
+
+func set_duck_break_available(available: bool) -> void:
+	duck_break_available = available
+	if duck_break_button != null:
+		duck_break_button.visible = available
+	if duck_break != null:
+		duck_break.set_available(available)
+	if available and control_hint != null:
+		control_hint.text = "Waiting for the opponent to move… Play Duck Break while you wait."
+	elif not available and control_hint != null and control_hint.text.contains("Play Duck Break"):
+		control_hint.text = "Click a piece to preview moves · drag it onto a highlighted square" if dungeon_own_turn else "Waiting for the opponent to move…"
+
+
+func reset_duck_break() -> void:
+	if duck_break != null:
+		duck_break.reset_for_match()
+
+
+func is_duck_break_visible() -> bool:
+	return duck_break != null and duck_break.visible
+
+
+func _open_duck_break_from_button() -> void:
+	if not duck_break_available or duck_break_button == null or not duck_break_button.visible or duck_break == null:
+		return
+	duck_break.open()
 
 
 func _refresh_dungeon_presentation() -> void:
@@ -486,6 +524,7 @@ func cancel_promotion() -> void:
 
 func show_handoff(color: String) -> void:
 	var color_name := "White" if color == "w" else "Black"
+	set_duck_break_available(false)
 	handoff_label.text = "PASS TO %s\n\nThe next player’s fog view is concealed." % color_name.to_upper()
 	handoff_button.text = "Reveal %s's board" % color_name
 	# The opaque screen is also an accessibility boundary: neither the stale
@@ -527,7 +566,7 @@ func handoff_cues_enabled() -> bool:
 
 
 func has_blocking_dialog() -> bool:
-	return promotion_screen.visible or settings_panel.visible or is_handoff_visible() or is_deathmatch_visible() or leave_confirmation.visible or how_to_play_screen.visible
+	return promotion_screen.visible or settings_panel.visible or is_handoff_visible() or is_deathmatch_visible() or is_duck_break_visible() or leave_confirmation.visible or how_to_play_screen.visible
 
 
 func show_how_to_play(first_match := false) -> void:
@@ -687,7 +726,7 @@ func _create_game_ui() -> void:
 	actions_panel = PanelContainer.new()
 	actions_panel.add_theme_stylebox_override("panel", _panel_style(Color(0.035, 0.055, 0.08, 0.94), 12, 10))
 	game_ui.add_child(actions_panel)
-	var actions_scroll := ScrollContainer.new()
+	actions_scroll = ScrollContainer.new()
 	actions_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	actions_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	actions_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -696,6 +735,11 @@ func _create_game_ui() -> void:
 	actions_flow.add_theme_constant_override("separation", 10)
 	actions_scroll.add_child(actions_flow)
 	ready_button = _button("Ready", func(): ready_pressed.emit(), true)
+	duck_break_button = _button("Play Duck Break", _open_duck_break_from_button, true)
+	duck_break_button.accessibility_name = "Play Duck Break while waiting"
+	duck_break_button.accessibility_description = "Explicitly open a local shooting game while the opponent owns the chess turn. Choose Back to board whenever you want to leave."
+	duck_break_button.tooltip_text = "Opens only when you choose it; leave anytime with Back to board, Escape, or gamepad B."
+	duck_break_button.visible = false
 	descend_button = _button("Descend into the dungeon", func(): descend_requested.emit(), true)
 	descend_button.accessibility_name = "Descend into the dungeon"
 	descend_button.visible = false
@@ -718,9 +762,9 @@ func _create_game_ui() -> void:
 	leave_button = _button("Main menu", _request_leave)
 	leave_button.tooltip_text = "Leave this match and return to the main menu"
 	leave_button.accessibility_description = "Opens a confirmation before leaving the current match."
-	for button in [ready_button, descend_button, floor_toggle_button, ascend_button, draw_button, accept_draw_button, decline_draw_button, resign_button, rematch_button, invite_button, flip_button, how_button, settings_button, leave_button]:
+	for button in [ready_button, duck_break_button, descend_button, floor_toggle_button, ascend_button, draw_button, accept_draw_button, decline_draw_button, resign_button, rematch_button, invite_button, flip_button, how_button, settings_button, leave_button]:
 		actions_flow.add_child(button)
-	for phase_button in [ready_button, descend_button, floor_toggle_button, ascend_button, draw_button, accept_draw_button, decline_draw_button, resign_button, rematch_button, invite_button]:
+	for phase_button in [ready_button, duck_break_button, descend_button, floor_toggle_button, ascend_button, draw_button, accept_draw_button, decline_draw_button, resign_button, rematch_button, invite_button]:
 		phase_button.visible = false
 
 	toast_label = _label("", 17, Color.WHITE)
@@ -837,7 +881,7 @@ func _create_how_to_play() -> void:
 	heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(heading)
 	var explanation := Label.new()
-	explanation.text = "Visibility\nYou always see your pieces and the squares they can see. Sliding pieces reveal through the first occupied square; pawns reveal forward movement squares and capture diagonals.\n\nMoves under fog\nHighlights are possibilities calculated only from what you can see. A hidden blocker or attack can still make a move illegal, so the authority replies only ‘Move rejected’ without identifying the hidden cause. ‘Opponent moved’ means you could not observe both ends of that move.\n\nDungeon\nSelect a surface piece and choose Descend into the dungeon. Each player may keep multiple underground pieces, with their counts never more than one apart. A descent uses your turn when the counts are equal and is free when you trail by one. Underground, each piece follows normal chess movement. You may ascend only on the opponent’s side.\n\nDeathmatch\nAn occupied ascent starts an alternating timing duel. Each player has three attempts and a 15-second time bank. Press Space, Enter, or Strike now when the marker reaches the target. Piece matchups modify the score: queen always defeats pawn, while skill can overturn every other mismatch. Timeout, disconnect, or tie leaves both pieces alive; a decisive winner keeps the contested square.\n\nPrivate handoff\nIn hot-seat play, the next filtered view remains sealed—including status and announcements—until the receiving player chooses Reveal.\n\nPlay modes\nHot-seat shares one device. Local pair is a loopback development mode. Steam uses a private invite; raw lobby IDs are kept under Advanced for development and recovery."
+	explanation.text = "Visibility\nYou always see your pieces and the squares they can see. Sliding pieces reveal through the first occupied square; pawns reveal forward movement squares and capture diagonals.\n\nMoves under fog\nHighlights are possibilities calculated only from what you can see. A hidden blocker or attack can still make a move illegal, so the authority replies only ‘Move rejected’ without identifying the hidden cause. ‘Opponent moved’ means you could not observe both ends of that move.\n\nDungeon\nSelect a surface piece and choose Descend into the dungeon. Each player may keep multiple underground pieces, with their counts never more than one apart. A descent uses your turn when the counts are equal and is free when you trail by one. Underground, each piece follows normal chess movement. You may ascend only on the opponent’s side.\n\nDeathmatch\nAn occupied ascent starts an alternating timing duel. Each player has three attempts and a 15-second time bank. Press Space, Enter, or Strike now when the marker reaches the target. Piece matchups modify the score: queen always defeats pawn, while skill can overturn every other mismatch. Timeout, disconnect, or tie leaves both pieces alive; a decisive winner keeps the contested square.\n\nDuck Break\nIn remote play, the game never opens automatically: activate Play Duck Break while the opponent owns the chess turn. Click ducks, or move the crosshair with arrows/WASD/D-pad and fire with Enter, Space, or gamepad A. Choose Back to board, press Escape, or press gamepad B to leave whenever you want; you may re-enter while still waiting. The local-only game also closes automatically when your turn begins and never changes the match.\n\nPrivate handoff\nIn hot-seat play, the next filtered view remains sealed—including status and announcements—until the receiving player chooses Reveal.\n\nPlay modes\nHot-seat shares one device. Local pair is a loopback development mode. Steam uses a private invite; raw lobby IDs are kept under Advanced for development and recovery."
 	explanation.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	explanation.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	explanation.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -901,6 +945,8 @@ func _create_settings_panel() -> void:
 	motion_checkbox.toggled.connect(func(enabled: bool):
 		reduced_motion = enabled
 		settings_store.set_reduced_motion(enabled)
+		if duck_break != null:
+			duck_break.set_reduced_motion(enabled)
 		_persist_settings()
 		reduced_motion_changed.emit(enabled)
 	)
@@ -1051,6 +1097,14 @@ func _deathmatch_attempt_row(label_text: String, indicators: Array[ColorRect]) -
 	return row
 
 
+func _create_duck_break_overlay() -> void:
+	duck_break = DuckBreakScript.new()
+	duck_break.name = "DuckBreak"
+	add_child(duck_break)
+	duck_break.set_reduced_motion(reduced_motion)
+	duck_break.set_available(false)
+
+
 func _apply_responsive_layout(for_size := Vector2.ZERO) -> void:
 	if top_panel == null:
 		return
@@ -1168,6 +1222,8 @@ func _apply_loaded_settings() -> void:
 	AudioServer.set_bus_volume_db(0, settings_store.audio_db())
 	AudioServer.set_bus_mute(0, settings_store.audio_muted())
 	_apply_graphics_preference()
+	if duck_break != null:
+		duck_break.set_reduced_motion(reduced_motion)
 
 
 func _apply_graphics_preference() -> void:

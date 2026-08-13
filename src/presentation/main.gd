@@ -29,6 +29,8 @@ var suppress_first_match_explanation := false
 var preferred_floors := {"w": "surface", "b": "surface"}
 var observed_dungeon_counts := {"w": 0, "b": 0}
 
+const DUCK_BREAK_REMOTE_MODES := ["enet_host", "enet_client", "steam_host", "steam_client"]
+
 
 func _ready() -> void:
 	_create_environment()
@@ -53,6 +55,7 @@ func _ready() -> void:
 	session.recovery_available.connect(_on_session_recovery)
 	session.steam_join_request_handled.connect(_on_steam_join_request_handled)
 	hud = HudScript.new()
+	hud.name = "HUD"
 	add_child(hud)
 	hud.build(settings_path_override, suppress_first_match_explanation)
 	_connect_hud()
@@ -170,6 +173,8 @@ func _reset_presentation_to_menu() -> void:
 	board_view.orient_coordinates("w")
 	_show_preview()
 	hud.set_board_focus_description("")
+	hud.set_duck_break_available(false)
+	hud.reset_duck_break()
 	hud.show_menu()
 
 
@@ -269,6 +274,7 @@ func queue_hotseat_view(view: Dictionary) -> void:
 	board_view.clear_highlights()
 	board_view.clear_keyboard_focus()
 	hud.set_board_focus_description("")
+	hud.set_duck_break_available(false)
 	if not was_concealed:
 		hud.show_handoff(str(view.get("color", "w")))
 		if hud.handoff_cues_enabled():
@@ -287,6 +293,10 @@ func _on_handoff_revealed() -> void:
 
 func _apply_presented_view(view: Dictionary) -> void:
 	view = view.duplicate(true)
+	var previous_match_id := str(presented_view.get("match_id", ""))
+	var next_match_id := str(view.get("match_id", ""))
+	if not next_match_id.is_empty() and next_match_id != previous_match_id:
+		hud.reset_duck_break()
 	var next_color := str(view.get("color", "w"))
 	var dungeon: Dictionary = view.get("dungeon", {})
 	var own_count := int(dungeon.get("own_count", 0))
@@ -319,6 +329,7 @@ func _apply_presented_view(view: Dictionary) -> void:
 	hud.update_view(view)
 	presented_view = view.duplicate(true)
 	_refresh_dungeon_action_availability()
+	_refresh_duck_break_availability()
 	last_view_color = next_color
 
 
@@ -499,6 +510,20 @@ func _refresh_dungeon_action_availability() -> void:
 	hud.set_descend_selection_available(_active_floor() == "surface" and own_selected)
 	if hud.has_method("set_ascend_selection_available"):
 		hud.set_ascend_selection_available(_active_floor() == "dungeon" and presented_view.get("dungeon", {}).get("can_ascend_squares", []).has(selected_square))
+
+
+func _refresh_duck_break_availability() -> void:
+	if hud == null:
+		return
+	var deathmatch = presented_view.get("deathmatch", {})
+	var deathmatch_active := deathmatch is Dictionary and bool(deathmatch.get("active", false))
+	var available: bool = (
+		session.mode in DUCK_BREAK_REMOTE_MODES
+		and presented_view.get("phase", "") == "active"
+		and presented_view.get("turn", "") != presented_view.get("color", "")
+		and not deathmatch_active
+	)
+	hud.set_duck_break_available(available)
 
 
 func _on_notice(message: String) -> void:

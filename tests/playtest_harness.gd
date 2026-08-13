@@ -26,6 +26,7 @@ func _ready() -> void:
 	_test_clock_refresh_preserves_selection()
 	_test_keyboard_focus_description()
 	await _test_pointer_input_routes_to_board()
+	await _test_remote_waiting_game_lifecycle()
 	await _test_return_to_menu()
 	_finish()
 
@@ -181,6 +182,93 @@ func _mouse_button(position: Vector2, pressed: bool) -> InputEventMouseButton:
 	event.button_index = MOUSE_BUTTON_LEFT
 	event.pressed = pressed
 	return event
+
+
+func _key(keycode: Key) -> InputEventKey:
+	var event := InputEventKey.new()
+	event.pressed = true
+	event.keycode = keycode
+	return event
+
+
+func _test_remote_waiting_game_lifecycle() -> void:
+	main.session.start_hotseat({"base_ms": 10 * 60 * 1000})
+	main.hud.reveal_handoff()
+	var waiting_view: Dictionary = main.presented_view.duplicate(true)
+	waiting_view.turn = "b"
+	main._apply_presented_view(waiting_view)
+	_check(not main.hud.duck_break_button.visible, "hot-seat never offers the waiting game on the active shared device")
+	main.session.mode = "enet_host"
+	main.session.controller.board_state.turn = "b"
+	main._apply_presented_view(waiting_view)
+	_check(main.hud.duck_break_button.visible, "remote player receives Duck Break only while waiting for the opponent")
+	_check(not main.hud.is_duck_break_visible(), "waiting eligibility shows only the entry button and never auto-opens Duck Break")
+	main._apply_presented_view(waiting_view)
+	_check(not main.hud.is_duck_break_visible(), "repeated waiting-state updates never auto-open Duck Break")
+	_check(not waiting_view.has("duck_break") and not main.session.current_view.has("duck_break"), "waiting game state is absent from filtered and network player views")
+	var authority_before := JSON.stringify({
+		"phase": main.session.controller.phase,
+		"board": main.session.controller.board_state,
+		"dungeon": main.session.controller.dungeon_state,
+		"deathmatch": main.session.controller.deathmatch_state,
+		"events": main.session.controller.events,
+		"result": main.session.controller.result,
+		"sequences": main.session.local_sequences,
+	})
+	var waiting_color := str(waiting_view.get("color", "w"))
+	var active_color := str(waiting_view.get("turn", "b"))
+	var waiting_clock_before := int(main.session.controller.clocks[waiting_color])
+	var active_clock_before := int(main.session.controller.clocks[active_color])
+	main.hud.duck_break_button.pressed.emit()
+	main.session._process(0.03)
+	await get_tree().process_frame
+	_check(main.hud.is_duck_break_visible() and main.hud.has_blocking_dialog(), "explicit entry-button activation opens Duck Break and blocks chessboard interaction")
+	main.hud.duck_break.close_button.pressed.emit()
+	await get_tree().process_frame
+	_check(not main.hud.is_duck_break_visible() and main.hud.duck_break_button.visible and not main.hud.has_blocking_dialog(), "Back to board voluntarily leaves Duck Break while keeping re-entry available")
+	main.hud.duck_break_button.pressed.emit()
+	await get_tree().process_frame
+	_check(main.hud.is_duck_break_visible(), "waiting player may explicitly re-enter after leaving")
+	main.hud.duck_break._process(0.25)
+	main.hud.duck_break._input(_key(KEY_SPACE))
+	var authority_after := JSON.stringify({
+		"phase": main.session.controller.phase,
+		"board": main.session.controller.board_state,
+		"dungeon": main.session.controller.dungeon_state,
+		"deathmatch": main.session.controller.deathmatch_state,
+		"events": main.session.controller.events,
+		"result": main.session.controller.result,
+		"sequences": main.session.local_sequences,
+	})
+	_check(authority_after == authority_before, "playing the local waiting game does not mutate board authority, history, result, or outbound action sequence")
+	_check(int(main.session.controller.clocks[waiting_color]) == waiting_clock_before and int(main.session.controller.clocks[active_color]) < active_clock_before, "the waiting player's clock stays fixed while the active opponent's clock continues under Duck Break")
+	var camera_rotation_before: float = main.camera_controller.rotation.y
+	var camera_distance_before: float = main.camera_controller.distance
+	main.camera_controller._unhandled_input(_key(KEY_F))
+	var wheel := InputEventMouseButton.new()
+	wheel.button_index = MOUSE_BUTTON_WHEEL_UP
+	wheel.pressed = true
+	main.camera_controller._unhandled_input(wheel)
+	_check(is_equal_approx(main.camera_controller.rotation.y, camera_rotation_before) and is_equal_approx(main.camera_controller.distance, camera_distance_before), "Duck Break blocks board-camera flip and zoom shortcuts")
+	var duel_view: Dictionary = waiting_view.duplicate(true)
+	duel_view.deathmatch = {"active": true}
+	main._apply_presented_view(duel_view)
+	_check(not main.hud.duck_break_button.visible and not main.hud.is_duck_break_visible(), "deathmatch participation preempts the waiting game")
+	var own_turn_view: Dictionary = waiting_view.duplicate(true)
+	own_turn_view.turn = "w"
+	main._apply_presented_view(own_turn_view)
+	_check(not main.hud.duck_break_button.visible and not main.hud.is_duck_break_visible(), "local turn arrival closes and removes the waiting game immediately")
+	_check(main._can_interact(), "chessboard interaction resumes when the local turn arrives")
+	main._apply_presented_view(waiting_view)
+	main.hud.duck_break_button.pressed.emit()
+	var ended_view: Dictionary = waiting_view.duplicate(true)
+	ended_view.phase = "ended"
+	main._apply_presented_view(ended_view)
+	_check(not main.hud.duck_break_button.visible and not main.hud.is_duck_break_visible(), "match completion closes and removes the waiting game")
+	main._apply_presented_view(waiting_view)
+	main.hud.duck_break_button.pressed.emit()
+	main._return_to_menu()
+	_check(main.session.mode == "idle" and not main.hud.is_duck_break_visible(), "session leave closes Duck Break and resets remote eligibility")
 
 
 func _test_return_to_menu() -> void:

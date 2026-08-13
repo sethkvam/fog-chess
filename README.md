@@ -22,6 +22,8 @@ Controls: click a piece to show its destinations, then click a highlighted squar
 
 Dungeon controls: select a surface piece and choose **Descend into the dungeon**. Equal underground counts make descent spend the turn; a player trailing by one may catch up for free. Toggle floors from the action strip. Lower-floor pieces keep normal chess movement and may **Ascend here** only on the opponent's half. Occupied ascent opens an alternating timing duel: each player has three strikes and a 15-second time bank; use `Space`, `Enter`, or the on-screen button. Piece modifiers affect the result, queen always defeats pawn, and better timing can overcome other mismatches.
 
+Remote waiting players can choose **Play Duck Break** while the opponent thinks; it never opens automatically. Click ducks to shoot, or move the crosshair with arrows/WASD/D-pad and fire with Enter, Space, or gamepad A. Choose **Back to board**, press Escape, or press gamepad B to leave whenever you want, and use the entry button again if you change your mind while still waiting. The local-only game also closes automatically when your chess turn begins and never affects the board, clocks, network state, or match score. It is not shown in hot-seat mode because the waiting player does not control the shared device.
+
 Local hot-seat automatically conceals and flips the board between turns; pass the device, then reveal the next player's filtered view. A persistent banner keeps draw-response intent visible after reveal, and the generic handoff tone can be disabled independently. Promotion blocks other board input, supports keyboard focus, and can be cancelled with `Escape`. The HUD reflows at compact, target, wide, 150%, and 200% UI-scale test cases; oversized rail/explanation content scrolls, and extreme-scale actions use a reachable horizontal strip. Returning to the menu explicitly closes the active ENet/Steam peer and lobby before restoring the preview board.
 
 Hidden squares use layered procedural fog: a dense veil, irregular translucent billows, and feathered mist share world-space noise so the result reads as one slowly moving fog bank. Reduced motion freezes both shader drift and vertical movement. This is presentation only—hidden pieces remain absent from the player's filtered snapshot.
@@ -42,6 +44,8 @@ The lobby owner is authoritative in this first peer-to-peer version. Guests neve
 See [docs/GAMEPLAY_SPEC.md](docs/GAMEPLAY_SPEC.md) for architecture, models, message design, milestones, and the leak-prevention method.
 
 See [docs/DUNGEON_DESIGN.md](docs/DUNGEON_DESIGN.md) for the dungeon turn economy, lower-floor movement and visibility contract, occupied-ascent deathmatch, and authoritative resolution rules.
+
+See [docs/DUCK_BREAK_DESIGN.md](docs/DUCK_BREAK_DESIGN.md) for the waiting-only shooting game, controls, client-only state seam, and lifecycle guarantees.
 
 See [docs/GODOT_4_7_1_MIGRATION.md](docs/GODOT_4_7_1_MIGRATION.md) for the engine migration decisions, compatibility review, and verification evidence.
 

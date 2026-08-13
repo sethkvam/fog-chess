@@ -23,6 +23,9 @@ func setup() -> Camera3D:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if _hud_has_blocking_dialog():
+		dragging = false
+		return
 	if event is InputEventMouseButton:
 		if event.button_index == MOUSE_BUTTON_RIGHT or event.button_index == MOUSE_BUTTON_MIDDLE:
 			dragging = event.pressed
@@ -38,6 +41,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		rotate_y(-0.12)
 	elif event.is_action_pressed("camera_orbit_right"):
 		rotate_y(0.12)
+
+
+func _hud_has_blocking_dialog() -> bool:
+	var hud := get_tree().root.find_child("HUD", true, false)
+	return hud != null and hud.has_method("has_blocking_dialog") and hud.has_blocking_dialog()
 
 
 func flip_board() -> void:
