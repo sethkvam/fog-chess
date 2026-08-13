@@ -19,7 +19,7 @@ Turn the prepared audit outline and verified screenshots into an actual shareabl
 
 - Create the four specified pages/sections without redrawing or approximating the real game UI.
 - Preserve native screenshot ratios and use restrained annotations matching the existing dark visual language.
-- Keep the Steam row visibly marked as requiring two-account certification.
+- Keep the Steam row visibly marked as requiring three-account player/spectator certification.
 
 ## Acceptance criteria
 

@@ -8,7 +8,12 @@ signal join_requested(lobby_id: int)
 const LOBBY_GAME_KEY := "game"
 const LOBBY_GAME_VALUE := "fog_chess"
 const LOBBY_PROTOCOL_KEY := "version"
-const LOBBY_PROTOCOL_VALUE := "2"
+const LOBBY_PROTOCOL_VALUE := "3"
+const LOBBY_SPECTATOR_LIMIT_KEY := "spectator_limit"
+const LOBBY_SPECTATOR_LIMIT_VALUE := "8"
+const PLAYER_MEMBER_LIMIT := 2
+const SPECTATOR_LIMIT := 8
+const LOBBY_MEMBER_LIMIT := PLAYER_MEMBER_LIMIT + SPECTATOR_LIMIT
 
 var steam: Object
 var lobby_id := 0
@@ -47,7 +52,7 @@ func initialize(app_id := 480) -> Dictionary:
 func create_private_lobby() -> int:
 	var request_id := _allocate_request_id()
 	_pending_create_requests.append(request_id)
-	steam.call("createLobby", 0, 2)
+	steam.call("createLobby", 0, LOBBY_MEMBER_LIMIT)
 	return request_id
 
 
@@ -81,10 +86,12 @@ func validate_lobby_metadata(requested_lobby_id: int) -> Dictionary:
 		return {"ok": false}
 	var game := str(steam.call("getLobbyData", requested_lobby_id, LOBBY_GAME_KEY))
 	var protocol_version := str(steam.call("getLobbyData", requested_lobby_id, LOBBY_PROTOCOL_KEY))
+	var spectator_limit := str(steam.call("getLobbyData", requested_lobby_id, LOBBY_SPECTATOR_LIMIT_KEY))
 	return {
-		"ok": game == LOBBY_GAME_VALUE and protocol_version == LOBBY_PROTOCOL_VALUE,
+		"ok": game == LOBBY_GAME_VALUE and protocol_version == LOBBY_PROTOCOL_VALUE and spectator_limit == LOBBY_SPECTATOR_LIMIT_VALUE,
 		"game": game,
-		"protocol": protocol_version
+		"protocol": protocol_version,
+		"spectator_limit": spectator_limit
 	}
 
 
@@ -132,7 +139,8 @@ func _on_lobby_created(status: int, created_lobby_id: int) -> void:
 			lobby_id = created_lobby_id
 			var game_set := bool(steam.call("setLobbyData", lobby_id, LOBBY_GAME_KEY, LOBBY_GAME_VALUE))
 			var protocol_set := bool(steam.call("setLobbyData", lobby_id, LOBBY_PROTOCOL_KEY, LOBBY_PROTOCOL_VALUE))
-			if not game_set or not protocol_set:
+			var spectator_limit_set := bool(steam.call("setLobbyData", lobby_id, LOBBY_SPECTATOR_LIMIT_KEY, LOBBY_SPECTATOR_LIMIT_VALUE))
+			if not game_set or not protocol_set or not spectator_limit_set:
 				emitted_status = 0
 				_leave_active_lobby()
 			else:

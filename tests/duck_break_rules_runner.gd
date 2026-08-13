@@ -116,6 +116,7 @@ func _test_motion_scale_preserves_timers() -> void:
 	_equal(elapsed.reload_ms, 700.0, "motion scale does not alter reload timing")
 
 
+
 func _test_bounds_and_extreme_delta_canonicalization() -> void:
 	var state: Dictionary = rules.new_state(5)
 	var bad_bounds: Dictionary = rules.tick(state, -500.0, Vector2(-1.0, NAN))

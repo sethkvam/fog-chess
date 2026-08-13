@@ -12,9 +12,9 @@ Run from the repository root with Godot 4.7.1. The shared launcher rejects a dif
 ./scripts/test_performance_soak.sh
 ```
 
-The canonical entry point includes the individual deterministic suites, main-scene headless smoke, shell syntax, and `git diff --check`. The visual comparison is deliberately a separate macOS/OpenGL gate; it covers twelve reviewed states at compact, target, wide, 150%, and 200% scale. The deterministic soak is not a substitute for the 60-minute rendered/networked Gate F run.
+The canonical entry point includes the individual deterministic suites, main-scene headless smoke, shell syntax, and `git diff --check`. The visual comparison is deliberately a separate macOS/OpenGL gate; it covers nineteen reviewed states at compact, target, wide, 150%, and 200% scale, including the side-by-side spectator surface. The deterministic soak is not a substitute for the 60-minute rendered/networked Gate F run.
 
-These commands locally cover pure rules/fog security, exact clocks, hot-seat handoff contracts, keyboard/gamepad mappings, responsive HUD, settings serialization, teardown, fake-adapter Steam lifecycle and identity binding, a filtered loopback ENet exchange, reviewed renderer baselines, and bounded state/memory regression. They do not prove real SteamWorks callbacks, physical input delivery, VoiceOver output, the full OS scale matrix, packaged exports, network impairment, or a sustained rendered performance result.
+These commands locally cover pure rules/fog security, dual-projection spectator disclosure, exact clocks, hot-seat handoff contracts, keyboard/gamepad mappings, responsive player and spectator UI, settings serialization, teardown, fake-adapter Steam lifecycle and identity binding, a filtered loopback ENet exchange, reviewed renderer baselines, and bounded state/memory regression. They do not prove real SteamWorks callbacks, physical input delivery, VoiceOver output, the full OS scale matrix, packaged exports, network impairment, or a sustained rendered performance result.
 
 1. Record candidate commit, `git status --short`, machine/OS, and Godot version.
 2. Save the terminal output and relevant logs with the release evidence. Do not retain Steam credentials, private lobby IDs, full snapshots, hidden positions, or guest-visible hidden-state data.
@@ -27,12 +27,12 @@ For each candidate, record the operator/date; commit; hardware/OS; Godot, export
 
 Use short redacted screenshots/video and log excerpts. Keep raw profiler traces and large logs out of the repository unless they are necessary to reproduce a defect.
 
-## Gate A: two-account Steam certification
+## Gate A: three-account Steam player and spectator certification
 
 ### Prerequisites
 
-- Two distinct Steam accounts permitted to test the selected App ID. Spacewar (`480`) is development-only; use the private production App ID for a production candidate.
-- Two machines or independently usable Steam client sessions.
+- Three distinct Steam accounts permitted to test the selected App ID: host A, opponent B, and spectator C. Spacewar (`480`) is development-only; use the private production App ID for a production candidate.
+- Three machines or independently usable Steam client sessions.
 - GodotSteam, SteamMultiplayerPeer, and export templates explicitly matched to Godot 4.7.1; record their versions and source hashes.
 - A Steam-enabled packaged development build and working Steam clients.
 
@@ -42,15 +42,20 @@ Steam mode derives peer identity from SteamMultiplayerPeer. Do not try to certif
 | --- | --- | --- |
 | Host and invite | A creates a private lobby and invites B through the overlay. | B reaches the lobby with correct color, connected status, and ready state. |
 | Direct lobby launch | Accept an invitation/join request that starts B with `+connect_lobby`. | B joins a compatible lobby, or remains in the menu with a recoverable error; it never opens an unusable game screen. |
-| Metadata rejection | Join a lobby missing `game=fog_chess` or protocol `version=2`. | Join is rejected; no peer or match is active. |
+| Metadata rejection | Join a lobby missing `game=fog_chess` or protocol `version=3`. | Join is rejected; no peer or match is active. |
 | Both colors and fog | Play one game with A White and one with A Black; include legal and rejected fog-blocked attempts. | Each account receives only its filtered view, rejection is generic, and orientation/clocks are correct. |
+| Invite spectator mid-game | After A and B are bound and active, invite C through the Steam overlay or have C join the friend lobby. | C is assigned spectator automatically, never takes B's slot, and sees White and Black perspectives simultaneously. |
+| Explicit spectator before game | From C, use the advanced lobby-ID **Spectate** action before B joins; then invite B normally. | C remains a spectator, B receives the player slot, and both can reconnect only to their own durable roles. |
+| Dual-view disclosure | Create a position with an enemy visible to White but hidden from Black, then reverse that relation; repeat with a dungeon piece. | Each side-by-side board exactly matches that player's display. Neither half gains the other half's hidden pieces, and no complete surface/dungeon state, FEN, internal history, or hidden origin appears in C's logs. |
+| Spectator authorization | From C, attempt crafted ready, move, draw, resign, deathmatch, and rematch actions. | Every request receives generic rejection before match dispatch; board, clocks, ready state, sequence state, and outcome remain unchanged. |
+| Spectator reconnect/cap | Disconnect and reconnect C, then join additional distinct spectator accounts until the eight-spectator cap and try one more. | C reclaims only C's spectator identity; up to eight spectators receive current dual views; the extra identity is rejected cleanly without disturbing players. |
 | Reconnect identity | Disconnect B during a match, reconnect B, then try to reclaim B's slot from account C. | B can return during grace; C cannot receive B's view or act as B. |
 | Host loss and leave | Stop the host, then leave from both sides with callbacks pending. | Guest receives host-disconnect end state; leave is idempotent; callbacks do not resurrect session/lobby. |
 | Rematch | Finish and accept rematch on both clients. | A new match is coherent and never shows prior hidden state. |
 
-Capture paired screenshots or a short video per success and a redacted log excerpt for each recovery path. Confirm the guest log contains no FEN, complete history, hidden square index, or hidden enemy code.
+Capture paired player screenshots plus C's side-by-side spectator screen, or a short video per success, and a redacted log excerpt for each recovery path. Confirm player logs contain only their own filtered projection and C's log contains only the two explicitly filtered subtrees—no FEN, authoritative board, complete history, or server-only field.
 
-**NO GO:** identity takeover, complete-state/hidden-state disclosure, callback resurrection, no usable recovery path, or a dependency/template not proven compatible with Godot 4.7.1.
+**NO GO:** identity or role takeover, spectator action acceptance, authoritative complete-state disclosure, a perspective subtree containing information unavailable to its player, callback resurrection, no usable recovery path, or a dependency/template not proven compatible with Godot 4.7.1.
 
 On failure, leave from both clients, quit app and Steam, preserve redacted logs, reproduce with a fresh private lobby, and fix before retesting. Do not ship a workaround based on local-dev tokens.
 
@@ -78,7 +83,7 @@ Pass only when controls have clear names and deterministic focus order; dialogs 
 
 Automated responsive and renderer gates cover viewport layout plus deterministic 150%/200% content-scale simulations; they do not certify macOS display/text scaling. Test 100%, 125%, 150%, and 200% effective UI scale at compact (960x600), target (1280x800), and wide (1600x900) windows where the OS permits. If a combination cannot be created, record the closest real configuration instead of guessing equivalence.
 
-Inspect menu, How to play, active/ended/disconnected HUD, lobby details, history scroll, actions, promotion, handoff, settings, and leave confirmation. Pass only if every square, critical label, action, and 44 px target remains reachable; scrolling/reflow is acceptable, shrinking controls or obscuring the board rail is not. Capture one screenshot per state/scale. Name any unsupported combinations in release notes.
+Inspect menu, How to play, active/ended/disconnected HUD, lobby details, history scroll, actions, promotion, handoff, settings, leave confirmation, and the spectator's two simultaneous boards with independent dungeon toggles. Pass only if every square, critical label, action, and 44 px target remains reachable; horizontal scrolling is acceptable at compact spectator sizes only when both perspective headings remain discoverable and neither board is merged or omitted. Capture one screenshot per state/scale. Name any unsupported combinations in release notes.
 
 ## Gate D: packaged, signed, and notarized macOS export
 

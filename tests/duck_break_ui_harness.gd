@@ -130,6 +130,7 @@ func _test_layout_and_accessibility() -> void:
 	_check(duck_break.playfield.accessibility_name == "Duck Break playfield", "playfield has an accessible name")
 	_check(duck_break.playfield.accessibility_live == 1, "playfield aim changes use a polite live region")
 	_check(duck_break.playfield.accessibility_description.contains("Crosshair at") and duck_break.playfield.accessibility_description.contains("Ducks at"), "playfield exposes crosshair and target positions nonvisually")
+
 	_check(duck_break.close_button.accessibility_description.contains("pauses"), "close control describes pause behavior")
 	_check(duck_break.status_label.accessibility_live == 1, "status is a polite live region")
 	_check(duck_break.score_label.accessibility_name == "Duck Break score", "score has an accessible name")

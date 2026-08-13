@@ -3,6 +3,7 @@ extends Node
 var BoardViewScript = preload("res://src/presentation/board_view.gd")
 var CameraControllerScript = preload("res://src/presentation/camera_controller.gd")
 var HudScript = preload("res://src/ui/game_hud.gd")
+var SpectatorDualViewScript = preload("res://src/ui/spectator_dual_view.gd")
 var NetworkSessionScript = preload("res://src/network/network_session.gd")
 var FilteredViewScript = preload("res://src/core/filtered_view.gd")
 var ChessEngineScript = preload("res://src/core/chess_engine.gd")
@@ -11,6 +12,7 @@ var AudioScript = preload("res://src/presentation/audio_manager.gd")
 var board_view
 var camera_controller
 var hud
+var spectator_view
 var session
 var filtered
 var selected_square := -1
@@ -58,6 +60,10 @@ func _ready() -> void:
 	hud.name = "HUD"
 	add_child(hud)
 	hud.build(settings_path_override, suppress_first_match_explanation)
+	spectator_view = SpectatorDualViewScript.new()
+	add_child(spectator_view)
+	spectator_view.build()
+	spectator_view.leave_requested.connect(_return_to_menu)
 	_connect_hud()
 	reduced_motion = hud.reduced_motion
 	camera_controller.reduced_motion = reduced_motion
@@ -127,6 +133,14 @@ func _connect_hud() -> void:
 		else:
 			hud.show_notice(response.error)
 	)
+	hud.spectate_steam.connect(func(lobby_id: int):
+		last_view_color = ""
+		var response: Dictionary = session.join_steam_lobby(lobby_id, "spectator")
+		if response.ok:
+			hud.enter_game()
+		else:
+			hud.show_notice(response.error)
+	)
 	hud.invite_friend.connect(session.invite_friend)
 	hud.ready_pressed.connect(session.ready)
 	hud.action_pressed.connect(func(type: String): session.send_action(type))
@@ -166,6 +180,8 @@ func _reset_presentation_to_menu() -> void:
 	pending_handoff_view = {}
 	preferred_floors = {"w": "surface", "b": "surface"}
 	observed_dungeon_counts = {"w": 0, "b": 0}
+	if spectator_view != null:
+		spectator_view.reset()
 	board_view.cancel_drag()
 	board_view.clear_highlights()
 	board_view.clear_keyboard_focus()
@@ -246,10 +262,32 @@ func _launch_local_port(args: PackedStringArray) -> int:
 func _on_view_updated(view: Dictionary) -> void:
 	if view.is_empty():
 		return
+	if str(view.get("role", "")) == "spectator":
+		_apply_spectator_view(view)
+		return
+	if spectator_view != null:
+		spectator_view.hide_spectator()
+	hud.set_spectator_mode(false)
 	if session.mode == "hotseat" and _hotseat_view_requires_handoff(view):
 		queue_hotseat_view(view)
 		return
 	_apply_presented_view(view)
+
+
+func _apply_spectator_view(view: Dictionary) -> void:
+	selected_square = -1
+	candidates.clear()
+	move_pending = false
+	pending_promotion = {"from": -1, "to": -1}
+	presented_view = {}
+	pending_handoff_view = {}
+	board_view.cancel_drag()
+	board_view.clear_highlights()
+	board_view.clear_keyboard_focus()
+	hud.set_duck_break_available(false)
+	hud.set_board_focus_description("")
+	hud.set_spectator_mode(true)
+	spectator_view.update_snapshot(view)
 
 
 func _hotseat_view_requires_handoff(view: Dictionary) -> bool:

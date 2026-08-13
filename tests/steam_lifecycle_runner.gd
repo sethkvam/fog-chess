@@ -67,9 +67,10 @@ class FakeSteamApi extends RefCounted:
 	var lobby_data: Dictionary = {}
 	var left_lobbies: Array[int] = []
 	var joinable_lobbies: Array[int] = []
+	var created_lobby_slots: Array[int] = []
 
-	func createLobby(_lobby_type: int, _slots: int) -> void:
-		pass
+	func createLobby(_lobby_type: int, slots: int) -> void:
+		created_lobby_slots.append(slots)
 
 	func joinLobby(_lobby_id: int) -> void:
 		pass
@@ -102,6 +103,7 @@ func _run() -> void:
 	_test_adapter_request_tracking()
 	await _test_lifecycle_recovery()
 	await _test_identity_binding()
+	await _test_spectator_binding()
 	if failures.is_empty():
 		print("STEAM_LIFECYCLE_PASS: %d assertions" % assertions)
 		quit(0)
@@ -133,7 +135,21 @@ func _test_protocol_bounds() -> void:
 	_check(ProtocolScript.validate(malformed_move).code == "payload", "out-of-board move payloads are rejected")
 	var nested_payload := ProtocolScript.action("ready", "match", 2, {"internal": {"board": []}}, "action-2")
 	_check(ProtocolScript.validate(nested_payload).code == "payload", "action-specific payload shape is bounded")
-	_check(AdapterScript.LOBBY_GAME_VALUE == "fog_chess" and AdapterScript.LOBBY_PROTOCOL_KEY == "version" and AdapterScript.LOBBY_PROTOCOL_VALUE == "2", "Steam lobby metadata advertises the game and protocol")
+	for role in ProtocolScript.HELLO_ROLES:
+		var hello := ProtocolScript.action("hello", "", 0, {"role": role}, "hello-" + role)
+		_check(ProtocolScript.validate(hello).ok, "Steam hello accepts bounded role " + role)
+	var invalid_role := ProtocolScript.action("hello", "", 0, {"role": "admin"}, "hello-invalid")
+	_check(ProtocolScript.validate(invalid_role).code == "payload", "Steam hello rejects unknown roles")
+	var mixed_claim := ProtocolScript.action("hello", "", 0, {"role": "spectator", "token": "claimed"}, "hello-mixed")
+	_check(ProtocolScript.validate(mixed_claim).code == "payload", "hello cannot combine authenticated role and claimed token")
+	var token_hello := ProtocolScript.action("hello", "", 0, {"token": "bounded-dev-token"}, "hello-token")
+	_check(ProtocolScript.validate(token_hello).ok, "bounded ENet development token remains valid")
+	var optional_role_hello := ProtocolScript.action("hello", "", 0, {}, "hello-default-role")
+	_check(ProtocolScript.validate(optional_role_hello).ok, "Steam hello role remains optional for auto negotiation")
+	_check(ProtocolScript.VERSION == 3, "message protocol advertises version 3")
+	_check(AdapterScript.LOBBY_GAME_VALUE == "fog_chess" and AdapterScript.LOBBY_PROTOCOL_KEY == "version" and AdapterScript.LOBBY_PROTOCOL_VALUE == "3", "Steam lobby metadata advertises the game and protocol v3")
+	_check(AdapterScript.LOBBY_SPECTATOR_LIMIT_KEY == "spectator_limit" and AdapterScript.LOBBY_SPECTATOR_LIMIT_VALUE == "8", "Steam lobby metadata advertises eight spectators")
+	_check(AdapterScript.SPECTATOR_LIMIT == 8 and AdapterScript.LOBBY_MEMBER_LIMIT == 10, "Steam lobby advertises two players plus eight spectators")
 
 
 func _test_adapter_request_tracking() -> void:
@@ -146,6 +162,7 @@ func _test_adapter_request_tracking() -> void:
 		completions.append({"status": status, "lobby_id": lobby_id, "request_id": request_id})
 	)
 	var cancelled_request: int = adapter.create_private_lobby()
+	_check(steam_api.created_lobby_slots == [AdapterScript.LOBBY_MEMBER_LIMIT], "Steam lobby creation requests the advertised ten-member capacity")
 	adapter.leave_lobby()
 	var active_request: int = adapter.create_private_lobby()
 	adapter._on_lobby_created(1, 70)
@@ -210,9 +227,17 @@ func _test_lifecycle_recovery() -> void:
 	_assert_recoverable(session, "client peer creation failure")
 	fake.client_peer_ok = true
 
-	response = session.join_steam_lobby(53)
+	response = session.join_steam_lobby(53, session.ROLE_SPECTATOR)
+	_check(response.ok and session.requested_role == session.ROLE_SPECTATOR and session.local_role.is_empty() and session.local_player_id.is_empty(), "Steam client retains requested spectator role until host assignment")
 	fake.complete_join(53, 1, session.pending_steam_request_id)
 	_check(session.mode == "steam_client", "compatible lobby creates a Steam client peer")
+	session._receive_role(session.ROLE_SPECTATOR)
+	session.auto_ready = true
+	session._receive_view(JSON.stringify({"role": "spectator", "phase": "lobby", "match_id": "spectator-test", "perspectives": {"w": {}, "b": {}}}))
+	var sequences_before: Dictionary = session.local_sequences.duplicate(true)
+	session.send_action("ready")
+	_check(session.local_role == session.ROLE_SPECTATOR and session.local_player_id.is_empty(), "assigned spectator client has no local player authority")
+	_check(not session.ready_sent and session.local_sequences == sequences_before, "spectator client neither auto-readies nor transmits actions")
 	session._on_connection_failed()
 	_assert_recoverable(session, "transport connection failure")
 
@@ -260,6 +285,62 @@ func _test_identity_binding() -> void:
 	_check(session._bind_transport_to_player(32, "dev-a").ok, "same local development token can reconnect")
 	_disconnect_guest_mapping(session, 32)
 	_check(not session._bind_transport_to_player(33, session.HOST_ID).ok, "reserved host token is rejected in local development mode")
+	_check(not session._bind_transport(34, "dev-a", session.ROLE_SPECTATOR, {"role": session.ROLE_SPECTATOR}).ok, "ENet transport rejects spectator role negotiation")
+
+	session.leave_match()
+	root.remove_child(session)
+	session.queue_free()
+	await process_frame
+
+
+func _test_spectator_binding() -> void:
+	var fixture: Dictionary = await _new_fixture()
+	var session = fixture.session
+	var fake: FakeSteamAdapter = fixture.fake
+	_prepare_identity_host(session, session.IDENTITY_STEAM_AUTHENTICATED)
+	session.steam_peer = OfflineMultiplayerPeer.new()
+	session.identity_to_player = {fake.local_identity: session.HOST_ID}
+	session.player_to_identity = {session.HOST_ID: fake.local_identity}
+	fake.peer_identities = {
+		20: "steam:200",
+		21: "steam:201",
+		22: "steam:201",
+		23: fake.local_identity,
+		24: "steam:202"
+	}
+
+	var explicit_spectator: Dictionary = session._bind_transport(21, "packet-claim", session.ROLE_SPECTATOR, {"role": session.ROLE_SPECTATOR})
+	_check(explicit_spectator.ok and explicit_spectator.role == session.ROLE_SPECTATOR, "explicit Steam spectator request spectates while guest slot is open")
+	_check(not session.player_to_identity.has(session.GUEST_ID), "explicit spectator does not consume the guest player identity")
+	var player: Dictionary = session._bind_transport(20, "packet-claim", session.ROLE_AUTO, {"role": session.ROLE_AUTO})
+	_check(player.ok and player.role == session.ROLE_PLAYER and player.identity == "steam:200", "first auto Steam friend takes unowned guest slot using authenticated identity")
+	var auto_spectator: Dictionary = session._bind_transport(24, "packet-claim", session.ROLE_AUTO, {"role": session.ROLE_AUTO})
+	_check(auto_spectator.ok and auto_spectator.role == session.ROLE_SPECTATOR, "auto Steam friend spectates after guest slot is owned")
+	_check(not session.peer_to_player.has(21) and not session.controller.players.has(explicit_spectator.spectator_id), "spectator never enters player bindings or controller players")
+	var unauthorized_action := ProtocolScript.action("ready", session.controller.match_id, 1, {}, "spectator-ready")
+	var unauthorized_response: Dictionary = session.controller.handle_action(explicit_spectator.spectator_id, unauthorized_action)
+	_check(not unauthorized_response.ok and unauthorized_response.error == "Request rejected", "spectator identity has only generic action rejection")
+
+	var initial_view: Dictionary = session._spectator_transport_view()
+	_check(initial_view.role == session.ROLE_SPECTATOR and initial_view.perspectives.keys().size() == 2, "initial spectator payload contains both filtered controller perspectives")
+	_check(initial_view.perspectives.w == session.controller.view_for(session.controller.player_for_color("w")), "spectator transport sends the exact White player projection")
+	_check(initial_view.perspectives.b == session.controller.view_for(session.controller.player_for_color("b")), "spectator transport sends the exact Black player projection")
+	var allowed_transport_keys := ["role", "match_id", "phase", "turn", "result", "perspectives", "spectator_count", "can_invite"]
+	_check(initial_view.keys().all(func(key): return key in allowed_transport_keys), "spectator transport appends presentation metadata only")
+
+	_disconnect_spectator_mapping(session, 21)
+	var reconnected: Dictionary = session._bind_transport(22, "different-claim", session.ROLE_AUTO, {"role": session.ROLE_AUTO})
+	_check(reconnected.ok and reconnected.spectator_id == explicit_spectator.spectator_id, "authenticated spectator identity reconnects to durable spectator role")
+	_check(not session._bind_transport(23, "", session.ROLE_SPECTATOR, {"role": session.ROLE_SPECTATOR}).ok, "host identity cannot claim spectator role")
+	_check(not session._bind_transport(20, "", session.ROLE_SPECTATOR, {"role": session.ROLE_SPECTATOR}).ok, "player identity cannot switch to spectator role")
+
+	for index in range(3, session.STEAM_SPECTATOR_LIMIT + 1):
+		var peer_id := 30 + index
+		fake.peer_identities[peer_id] = "steam:%d" % (300 + index)
+		_check(session._bind_transport(peer_id, "", session.ROLE_SPECTATOR, {"role": session.ROLE_SPECTATOR}).ok, "spectator capacity accepts durable identity %d" % index)
+	fake.peer_identities[99] = "steam:999"
+	_check(session.identity_to_spectator.size() == session.STEAM_SPECTATOR_LIMIT, "durable spectator identities are capped at advertised limit")
+	_check(not session._bind_transport(99, "", session.ROLE_SPECTATOR, {"role": session.ROLE_SPECTATOR}).ok, "spectator beyond advertised capacity is rejected")
 
 	session.leave_match()
 	root.remove_child(session)
@@ -290,6 +371,13 @@ func _disconnect_guest_mapping(session, peer_id: int) -> void:
 	session.controller.disconnect_player(session.GUEST_ID)
 	session.peer_to_player.erase(peer_id)
 	session.player_to_peer.erase(session.GUEST_ID)
+
+
+func _disconnect_spectator_mapping(session, peer_id: int) -> void:
+	var spectator_id := str(session.peer_to_spectator.get(peer_id, ""))
+	session.peer_to_spectator.erase(peer_id)
+	if not spectator_id.is_empty():
+		session.spectator_to_peer.erase(spectator_id)
 
 
 func _assert_recoverable(session, context: String) -> void:

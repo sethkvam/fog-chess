@@ -9,6 +9,7 @@ signal host_local(options: Dictionary)
 signal join_local
 signal host_steam(options: Dictionary)
 signal join_steam(lobby_id: int)
+signal spectate_steam(lobby_id: int)
 signal invite_friend
 signal ready_pressed
 signal action_pressed(type: String)
@@ -180,6 +181,16 @@ func enter_game() -> void:
 	game_ui.visible = true
 	if menu_notice_label != null:
 		menu_notice_label.visible = false
+
+
+func set_spectator_mode(enabled: bool) -> void:
+	if enabled:
+		in_menu = false
+		clear_overlays()
+		menu_panel.visible = false
+		game_ui.visible = false
+	elif not in_menu:
+		game_ui.visible = true
 
 
 func update_view(view: Dictionary) -> void:
@@ -739,6 +750,8 @@ func _create_game_ui() -> void:
 	duck_break_button.accessibility_name = "Play Duck Break while waiting"
 	duck_break_button.accessibility_description = "Explicitly open a local shooting game while the opponent owns the chess turn. Choose Back to board whenever you want to leave."
 	duck_break_button.tooltip_text = "Opens only when you choose it; leave anytime with Back to board, Escape, or gamepad B."
+
+
 	duck_break_button.visible = false
 	descend_button = _button("Descend into the dungeon", func(): descend_requested.emit(), true)
 	descend_button.accessibility_name = "Descend into the dungeon"
@@ -838,6 +851,12 @@ func _create_menu() -> void:
 		if lobby_id_input.text.is_valid_int():
 			join_steam.emit(int(lobby_id_input.text))
 	))
+	var spectate_button := _button("Spectate", func():
+		if lobby_id_input.text.is_valid_int():
+			spectate_steam.emit(int(lobby_id_input.text))
+	)
+	spectate_button.accessibility_description = "Join the Steam lobby as a read-only spectator with both player fog perspectives shown side by side."
+	advanced_join_row.add_child(spectate_button)
 	advanced_toggle.toggled.connect(func(enabled: bool):
 		advanced_join_row.visible = enabled
 		if enabled:
@@ -882,6 +901,7 @@ func _create_how_to_play() -> void:
 	box.add_child(heading)
 	var explanation := Label.new()
 	explanation.text = "Visibility\nYou always see your pieces and the squares they can see. Sliding pieces reveal through the first occupied square; pawns reveal forward movement squares and capture diagonals.\n\nMoves under fog\nHighlights are possibilities calculated only from what you can see. A hidden blocker or attack can still make a move illegal, so the authority replies only ‘Move rejected’ without identifying the hidden cause. ‘Opponent moved’ means you could not observe both ends of that move.\n\nDungeon\nSelect a surface piece and choose Descend into the dungeon. Each player may keep multiple underground pieces, with their counts never more than one apart. A descent uses your turn when the counts are equal and is free when you trail by one. Underground, each piece follows normal chess movement. You may ascend only on the opponent’s side.\n\nDeathmatch\nAn occupied ascent starts an alternating timing duel. Each player has three attempts and a 15-second time bank. Press Space, Enter, or Strike now when the marker reaches the target. Piece matchups modify the score: queen always defeats pawn, while skill can overturn every other mismatch. Timeout, disconnect, or tie leaves both pieces alive; a decisive winner keeps the contested square.\n\nDuck Break\nIn remote play, the game never opens automatically: activate Play Duck Break while the opponent owns the chess turn. Click ducks, or move the crosshair with arrows/WASD/D-pad and fire with Enter, Space, or gamepad A. Choose Back to board, press Escape, or press gamepad B to leave whenever you want; you may re-enter while still waiting. The local-only game also closes automatically when your turn begins and never changes the match.\n\nPrivate handoff\nIn hot-seat play, the next filtered view remains sealed—including status and announcements—until the receiving player chooses Reveal.\n\nPlay modes\nHot-seat shares one device. Local pair is a loopback development mode. Steam uses a private invite; raw lobby IDs are kept under Advanced for development and recovery."
+
 	explanation.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	explanation.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	explanation.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -1215,6 +1235,9 @@ func _lobby_summary(view: Dictionary) -> String:
 		var connection := "connected" if player.get("connected", false) else "disconnected"
 		var readiness := "ready" if player.get("ready", false) else "not ready"
 		lines.append("%s · %s · %s · %s" % [str(player.get("name", color_name)), color_name, connection, readiness])
+	var spectator_count := int(view.get("spectator_count", 0))
+	if spectator_count > 0:
+		lines.append("%d Steam friend%s watching" % [spectator_count, "" if spectator_count == 1 else "s"])
 	return "\n".join(lines)
 
 

@@ -21,6 +21,7 @@ func _init() -> void:
 	_test_vision_geometry()
 	_test_filtered_views()
 	_test_match_controller()
+	_test_spectator_views()
 	_test_match_dungeon_turn_economy_and_filtering()
 	_test_match_dungeon_ascent_and_king_shelter()
 	_test_match_deathmatch_resolution_and_timeout()
@@ -266,6 +267,64 @@ func _test_match_controller() -> void:
 	_true(match_controller.handle_action("host", rematch_host).ok, "host can request rematch")
 	_true(match_controller.handle_action("guest", rematch_guest).ok, "guest can request rematch")
 	_equal(match_controller.phase, "lobby", "two rematch requests return to lobby")
+
+
+func _test_spectator_views() -> void:
+	var match_controller = load("res://src/match/match_controller.gd").new()
+	match_controller.configure("black-host", "white-guest", {"white_player": "white-guest"})
+	var white_player: String = match_controller.player_for_color("w")
+	var black_player: String = match_controller.player_for_color("b")
+	_equal(white_player, "white-guest", "spectator white perspective follows color rather than host role")
+	_equal(black_player, "black-host", "spectator black perspective follows color rather than guest role")
+
+	var lobby_snapshot: Dictionary = match_controller.spectator_view()
+	_assert_spectator_snapshot(match_controller, lobby_snapshot, "lobby spectator")
+	_true(_view_has_piece(lobby_snapshot.perspectives.w, "wK") and not _view_has_piece(lobby_snapshot.perspectives.w, "bK"), "white spectator subtree retains white fog omissions")
+	_true(_view_has_piece(lobby_snapshot.perspectives.b, "bK") and not _view_has_piece(lobby_snapshot.perspectives.b, "wK"), "black spectator subtree retains black fog omissions")
+
+	_true(match_controller.handle_action(white_player, _action("ready", 1, {}, match_controller.match_id)).ok, "spectator fixture accepts white readiness")
+	_true(match_controller.handle_action(black_player, _action("ready", 1, {}, match_controller.match_id)).ok, "spectator fixture accepts black readiness")
+	_true(match_controller.handle_action(white_player, _action("move", 2, {"from": engine.square("e2"), "to": engine.square("e4")}, match_controller.match_id)).ok, "spectator fixture accepts representative surface move")
+	_true(match_controller.handle_action(black_player, _action("descend", 2, {"from": engine.square("e7")}, match_controller.match_id)).ok, "spectator fixture accepts black dungeon descent")
+	_true(match_controller.handle_action(white_player, _action("descend", 3, {"from": engine.square("d2")}, match_controller.match_id)).ok, "spectator fixture accepts white matching descent")
+	_true(match_controller.handle_action(white_player, _action("dungeon_move", 4, {"from": engine.square("d2"), "to": engine.square("d4"), "promotion": "Q"}, match_controller.match_id)).ok, "spectator fixture accepts representative dungeon move")
+
+	var active_snapshot: Dictionary = match_controller.spectator_view()
+	_assert_spectator_snapshot(match_controller, active_snapshot, "active dungeon spectator")
+	_true(_view_has_floor_piece(active_snapshot.perspectives.w.dungeon, "wP", engine.square("d4")), "white spectator subtree includes its friendly dungeon pawn")
+	_true(not _view_has_floor_piece(active_snapshot.perspectives.w.dungeon, "bP", engine.square("e7")), "white spectator subtree omits hidden black dungeon pawn")
+	_true(_view_has_floor_piece(active_snapshot.perspectives.b.dungeon, "bP", engine.square("e7")), "black spectator subtree includes its friendly dungeon pawn")
+	_true(not _view_has_floor_piece(active_snapshot.perspectives.b.dungeon, "wP", engine.square("d4")), "black spectator subtree omits hidden white dungeon pawn")
+	_true(not str(active_snapshot.perspectives.w.history).contains("e7"), "white spectator history omits hidden black dungeon origin")
+	_true(not str(active_snapshot.perspectives.b.history).contains("d2") and not str(active_snapshot.perspectives.b.history).contains("d4"), "black spectator history omits hidden white dungeon route")
+
+	var expected_white: Dictionary = match_controller.view_for(white_player)
+	var expected_black: Dictionary = match_controller.view_for(black_player)
+	var untouched_black: Dictionary = active_snapshot.perspectives.b.duplicate(true)
+	active_snapshot.result.reason = "tampered"
+	active_snapshot.perspectives.w.pieces.clear()
+	active_snapshot.perspectives.w.players[white_player].name = "tampered"
+	_equal(active_snapshot.perspectives.b, untouched_black, "mutating one spectator perspective leaves its sibling unchanged")
+	var fresh_snapshot: Dictionary = match_controller.spectator_view()
+	_equal(fresh_snapshot.result, match_controller.result, "spectator result is defensively duplicated from authority")
+	_equal(fresh_snapshot.perspectives.w, expected_white, "mutating spectator white data cannot affect a fresh player projection")
+	_equal(fresh_snapshot.perspectives.b, expected_black, "mutating spectator data cannot affect the black player projection")
+
+
+func _assert_spectator_snapshot(match_controller, snapshot: Dictionary, label: String) -> void:
+	_true(snapshot.has("role") and snapshot.has("match_id") and snapshot.has("phase") and snapshot.has("turn") and snapshot.has("result") and snapshot.has("perspectives"), "%s exposes the complete spectator schema" % label)
+	_equal(snapshot.size(), 6, "%s has no extra top-level authority fields" % label)
+	_equal(snapshot.role, "spectator", "%s identifies the observer role" % label)
+	_equal(snapshot.match_id, match_controller.match_id, "%s identifies its match" % label)
+	_equal(snapshot.phase, match_controller.phase, "%s reflects the public match phase" % label)
+	_equal(snapshot.turn, match_controller.view_for(match_controller.player_for_color("w")).turn, "%s reflects the disclosed turn" % label)
+	_equal(snapshot.result, match_controller.result, "%s reflects the public result" % label)
+	_equal(snapshot.perspectives.size(), 2, "%s contains exactly two color perspectives" % label)
+	_true(snapshot.perspectives.has("w") and snapshot.perspectives.has("b"), "%s keys perspectives by color" % label)
+	_equal(snapshot.perspectives.w, match_controller.view_for(match_controller.player_for_color("w")), "%s white subtree exactly equals the existing white player view" % label)
+	_equal(snapshot.perspectives.b, match_controller.view_for(match_controller.player_for_color("b")), "%s black subtree exactly equals the existing black player view" % label)
+	for forbidden_key in ["board", "board_state", "dungeon_state", "fen", "move_history", "position_history", "variant_key"]:
+		_true(not _contains_key_recursive(snapshot.perspectives, forbidden_key), "%s perspectives omit server-only %s" % [label, forbidden_key])
 
 
 func _test_match_dungeon_turn_economy_and_filtering() -> void:
@@ -532,6 +591,7 @@ func _test_draw_and_resignation_actions() -> void:
 func _test_message_protocol() -> void:
 	var protocol = load("res://src/network/message_protocol.gd")
 	var message: Dictionary = protocol.action("move", "match", 4, {"from": 12, "to": 28}, "fixed-id")
+	_equal(message.v, 3, "network actions use protocol v3")
 	var round_trip: Dictionary = protocol.decode(protocol.encode(message))
 	_equal(round_trip.payload.to, 28, "network action survives JSON round trip")
 	_true(protocol.validate(round_trip).ok, "well-formed action validates")
@@ -611,7 +671,7 @@ func _perft(state: Dictionary, depth: int) -> int:
 
 
 func _action(type: String, sequence: int, payload: Dictionary = {}, match_id := "") -> Dictionary:
-	return {"v": 2, "match_id": match_id, "sequence": sequence, "action_id": "%s-%d" % [type, sequence], "type": type, "payload": payload}
+	return {"v": 3, "match_id": match_id, "sequence": sequence, "action_id": "%s-%d" % [type, sequence], "type": type, "payload": payload}
 
 
 func _start_match(base_ms: int, increment_ms := 0, disconnect_grace_ms := 30000):

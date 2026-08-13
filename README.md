@@ -1,6 +1,6 @@
 # Fog Chess
 
-A playable Godot 4 prototype of authoritative, per-player fog-of-war chess with a second dungeon floor. The pure GDScript rules, visibility and match modules run without Steam or rendering; the game can be played in one process, across two local ENet instances, or through a GodotSteam `SteamMultiplayerPeer` build.
+A playable Godot 4 prototype of authoritative, per-player fog-of-war chess with a second dungeon floor. The pure GDScript rules, visibility and match modules run without Steam or rendering; the game can be played in one process, across two local ENet instances, or through a GodotSteam `SteamMultiplayerPeer` build where additional friends may watch both filtered perspectives side by side.
 
 ## Run
 
@@ -24,6 +24,7 @@ Dungeon controls: select a surface piece and choose **Descend into the dungeon**
 
 Remote waiting players can choose **Play Duck Break** while the opponent thinks; it never opens automatically. Click ducks to shoot, or move the crosshair with arrows/WASD/D-pad and fire with Enter, Space, or gamepad A. Choose **Back to board**, press Escape, or press gamepad B to leave whenever you want, and use the entry button again if you change your mind while still waiting. The local-only game also closes automatically when your chess turn begins and never affects the board, clocks, network state, or match score. It is not shown in hot-seat mode because the waiting player does not control the shared device.
 
+
 Local hot-seat automatically conceals and flips the board between turns; pass the device, then reveal the next player's filtered view. A persistent banner keeps draw-response intent visible after reveal, and the generic handoff tone can be disabled independently. Promotion blocks other board input, supports keyboard focus, and can be cancelled with `Escape`. The HUD reflows at compact, target, wide, 150%, and 200% UI-scale test cases; oversized rail/explanation content scrolls, and extreme-scale actions use a reachable horizontal strip. Returning to the menu explicitly closes the active ENet/Steam peer and lobby before restoring the preview board.
 
 Hidden squares use layered procedural fog: a dense veil, irregular translucent billows, and feathered mist share world-space noise so the result reads as one slowly moving fog bank. Reduced motion freezes both shader drift and vertical movement. This is presentation only—hidden pieces remain absent from the player's filtered snapshot.
@@ -32,14 +33,14 @@ Hidden squares use layered procedural fog: a dense veil, irregular translucent b
 
 1. Install GodotSteam and Steam MultiplayerPeer GDExtensions built for Godot 4.7.1 and matching 4.7.1 export templates.
 2. Replace App ID `480` only after the private Steam application is available. Keep `480` for Spacewar-only development.
-3. Run through Steam with the Steam client active. Use **Host Steam Game**, then **Invite Friend**. Raw lobby-ID entry is intentionally under **Advanced / development connection**.
-4. Test lobby creation/join, both colors, move rejection, clocks, a temporary reconnect, identity mismatch, host disconnect, rematch, and invitation launch via `+connect_lobby` before release.
+3. Run through Steam with the Steam client active. Use **Host Steam Game**, then **Invite Friend**. Once both player slots are claimed, later invitees spectate automatically. Raw lobby-ID **Join** and **Spectate** actions are intentionally under **Advanced / development connection**.
+4. Test lobby creation/join, both colors, spectator invitation and reconnection, spectator action rejection, dual-view filtering, move rejection, clocks, player identity mismatch, host disconnect, rematch, and invitation launch via `+connect_lobby` before release.
 
-Steam lobbies publish and validate `game=fog_chess` and protocol `version=2`. Reconnectable Steam slots derive identity from `SteamMultiplayerPeer`, not from action payloads; local ENet retains a separate development-only reconnect token. Pending create/join failures and stale callbacks return to a recoverable menu state. The plugin is optional for local/headless work. If either Steam singleton or `SteamMultiplayerPeer` is absent, Steam buttons report setup guidance without breaking the project.
+Steam lobbies publish and validate `game=fog_chess` and protocol `version=3`. Reconnectable player and spectator roles derive identity from `SteamMultiplayerPeer`, not from action payloads; local ENet retains a separate development-only player reconnect token and does not enable spectators. Pending create/join failures and stale callbacks return to a recoverable menu state. The plugin is optional for local/headless work. If either Steam singleton or `SteamMultiplayerPeer` is absent, Steam buttons report setup guidance without breaking the project.
 
 ## Security model
 
-The lobby owner is authoritative in this first peer-to-peer version. Guests never receive hidden state. Inbound action packets are bounded to 4 KiB, validated against action-specific shapes, sequenced, and answered with generic rejection text. The host process necessarily owns the complete board and could be modified by a malicious host; competitive anti-cheat requires replacing the peer adapter with a dedicated authority, which does not require changes to `ChessEngine`, `FogVisibility`, or `FilteredView`.
+The lobby owner is authoritative in this first peer-to-peer version. Players receive only their own filtered state. Spectators intentionally receive both player-filtered projections, never a complete observer state; each half of the side-by-side display is built through the same `FilteredView` boundary used for that player. Inbound action packets are bounded to 4 KiB, validated against action-specific shapes, sequenced, and answered with generic rejection text, while spectator action packets are rejected before match dispatch. The host process necessarily owns the complete board and could be modified by a malicious host; competitive anti-cheat requires replacing the peer adapter with a dedicated authority, which does not require changes to `ChessEngine`, `FogVisibility`, or `FilteredView`.
 
 See [docs/GAMEPLAY_SPEC.md](docs/GAMEPLAY_SPEC.md) for architecture, models, message design, milestones, and the leak-prevention method.
 
@@ -49,4 +50,4 @@ See [docs/DUCK_BREAK_DESIGN.md](docs/DUCK_BREAK_DESIGN.md) for the waiting-only 
 
 See [docs/GODOT_4_7_1_MIGRATION.md](docs/GODOT_4_7_1_MIGRATION.md) for the engine migration decisions, compatibility review, and verification evidence.
 
-See [docs/RELEASE_READINESS.md](docs/RELEASE_READINESS.md) for the exact two-account Steam, controller, VoiceOver, UI-scale, packaged export/signing, impairment, and long-soak certification gates. A local unsigned macOS packaging check is available through `./scripts/export_local.sh` when matching 4.7.1 export templates are installed.
+See [docs/RELEASE_READINESS.md](docs/RELEASE_READINESS.md) for the exact three-account Steam player/spectator, controller, VoiceOver, UI-scale, packaged export/signing, impairment, and long-soak certification gates. A local unsigned macOS packaging check is available through `./scripts/export_local.sh` when matching 4.7.1 export templates are installed.

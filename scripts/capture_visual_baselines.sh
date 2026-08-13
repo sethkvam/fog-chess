@@ -51,6 +51,7 @@ cases=(
 	"duck_break:1280:800:1.0"
 	"duck_break_compact:960:600:1.0"
 	"duck_break_scale_200:1280:800:2.0"
+	"spectator:1280:800:1.0"
 	"handoff:1280:800:1.0"
 	"draw_offer:1280:800:1.0"
 	"promotion:1280:800:1.0"

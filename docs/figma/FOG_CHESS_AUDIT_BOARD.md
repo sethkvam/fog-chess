@@ -41,7 +41,7 @@ Rows:
 - Local ENet pair.
 - Steam lobby/invite/reconnect.
 
-The Steam row must remain visibly marked `Requires two-account certification`; do not imply it passed.
+The Steam row must remain visibly marked `Requires three-account player/spectator certification`; do not imply it passed.
 
 Use these final evidence labels where space allows: `2,667 core assertions`, `24 integrated UI assertions`, `53 responsive assertions`, `42 teardown assertions`, `keyboard navigation pass`, and `two-process ENet pass`.
 
@@ -50,8 +50,8 @@ Use these final evidence labels where space allows: `2,667 core assertions`, `24
 Show a short decision sequence:
 
 1. Install matching GodotSteam and Steam MultiplayerPeer extensions.
-2. Run two-account host/invite/join/reconnect scenarios.
-3. Verify identity-bound reconnect and host-disconnect results.
+2. Run three-account host/opponent/spectator invite, join, role, and reconnect scenarios.
+3. Verify identity-bound player/spectator reconnect, dual-view disclosure, action rejection, and host-disconnect results.
 4. Package exports and repeat the smoke suite.
 
 Use a neutral `Not yet certified` label rather than warning-red unless an actual failure is recorded.

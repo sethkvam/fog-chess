@@ -13,7 +13,7 @@ This file indexes the remaining work identified by the August 2026 implementatio
 
 | Priority | Status | Ticket | Remaining outcome |
 | --- | --- | --- | --- |
-| P0 | Implementation complete; external certification required | [Steam identity and two-account certification](TODOS/01-steam-identity-and-two-account-certification.md) | Certify packaged lobby, invite, authenticated reconnect, mismatch, and callback behavior with two real accounts. |
+| P0 | Player/spectator implementation complete; external certification required | [Steam identity and three-account certification](TODOS/01-steam-identity-and-two-account-certification.md) | Certify packaged lobby, invite, authenticated player/spectator reconnect, role mismatch, and callback behavior with three real accounts. |
 | P0 | External hardware gate | [Physical gamepad validation](TODOS/02-physical-gamepad-validation.md) | Verify the automated mappings and focus flow on a real controller. |
 | P0 | External accessibility gate | [Screen-reader accessibility validation](TODOS/03-screen-reader-accessibility-validation.md) | Verify spoken filtered-state, dialog, and focus behavior with macOS VoiceOver. |
 | P1 | Implemented; manual cue acceptance remains | [Persistent draw offer and handoff cues](TODOS/04-draw-offer-and-handoff-cues.md) | Confirm the generic cue on real audio hardware and compact draw-response comfort. |

@@ -466,6 +466,7 @@ func _focus_play_surface() -> void:
 		grab_focus()
 
 
+
 func _label(text: String, font_size: int, color: Color) -> Label:
 	var label := Label.new()
 	label.text = text

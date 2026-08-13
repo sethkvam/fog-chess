@@ -4,6 +4,7 @@
 
 Remote ENet and Steam players may open **Play Duck Break** only while the opponent owns the chess turn. Eligibility displays the entry button but never opens the game automatically; entry always requires the player to activate that button. The optional full-screen shooting game leaves the live match running underneath it and closes immediately when the local turn begins, the match ends, a deathmatch starts, or the session leaves remote play. **Back to board**, `Escape`, and gamepad B let the player leave voluntarily without losing the option to re-enter while they are still waiting.
 
+
 The playfield uses original procedural silhouettes rather than external or copied game assets. Ducks cross the field at varied heights and speeds. Mouse clicks shoot at the pointer; arrow keys, WASD, or the D-pad move an accessible crosshair, and Enter, Space, or gamepad A fires. Each magazine holds three shells and reloads automatically. Hits build score and combo; misses and escaped ducks break the combo. Reduced motion slows traversal and removes decorative flapping while preserving the game.
 
 Local hot-seat does not offer Duck Break because the waiting player does not control the shared device.

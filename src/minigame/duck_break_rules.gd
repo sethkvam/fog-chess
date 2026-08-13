@@ -175,6 +175,7 @@ func _canonical_state(source: Dictionary) -> Dictionary:
 		"reload_ms": 0.0 if shells > 0 else _safe_float(source.get("reload_ms", RELOAD_MS), RELOAD_MS, 0.0, RELOAD_MS),
 		"escaped": _safe_int(source.get("escaped", 0), 0, 0, 1_000_000_000),
 		"motion_scale": _safe_float(source.get("motion_scale", 1.0), 1.0, 0.25, 1.0),
+
 	}
 
 

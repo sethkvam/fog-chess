@@ -98,7 +98,7 @@ func _run_game(game_index: int, max_plies: int) -> Dictionary:
 
 func _action(match_id: String, sequence: int, action_id: String, type: String, payload: Dictionary = {}) -> Dictionary:
 	return {
-		"v": 2,
+		"v": 3,
 		"match_id": match_id,
 		"sequence": sequence,
 		"action_id": action_id,

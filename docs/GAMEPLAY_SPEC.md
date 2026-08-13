@@ -12,6 +12,7 @@ Orthodox check/checkmate/stalemate, castling through unattacked squares, repetit
 
 During remote ENet or Steam play, a player waiting on the opponent may optionally open the client-only Duck Break shooting game. Waiting eligibility only exposes an entry button; the game never auto-opens and requires explicit button activation. **Back to board**, Escape, or gamepad B leaves it voluntarily while preserving re-entry for the rest of the waiting turn. Its targets, score, timing, input, and lifecycle are local presentation state: the game closes as soon as the local chess turn begins and cannot affect authoritative rules, clocks, protocol, history, or outcomes. Hot-seat omits it because only the active player owns the shared screen.
 
+
 ## Project structure
 
 ```text
@@ -34,6 +35,7 @@ The deep modules and their interfaces are:
 - `DeathmatchRules`: `begin`, `tick`, `strike`, `cancel`, and `projection`. It owns authoritative timing, attempts, modifiers, and immutable clash resolution.
 - `DuckBreakRules`: `new_state`, `tick`, `shoot`, and `summary`. It owns deterministic local target, scoring, ammunition, and reload behavior without importing chess or networking modules.
 - `MatchController`: `configure`, `handle_action`, `tick(delta_ms: float)`, and `view_for`. It owns complete state, sequencing, fractional authoritative clocks with integer snapshots, lifecycle, and reconnect state.
+
 - `NetworkSession`: swaps ENet and Steam peer adapters under one set of reliable RPC messages.
 
 ## Data models
@@ -59,21 +61,26 @@ PlayerView = {
   match_id, phase, color, turn, visible_squares,
   pieces, dungeon, deathmatch, clocks, status, history, result
 }
+
+SpectatorView = {
+  role: "spectator", match_id, phase, turn, result,
+  perspectives: {w: PlayerView, b: PlayerView}
+}
 ```
 
 ## GodotSteam integration
 
-GodotSteam initializes Steamworks and creates a private lobby with two slots. The host publishes `game=fog_chess` and protocol `version=2` before making the lobby joinable. The host is the lobby owner and creates `SteamMultiplayerPeer.create_host(0, [])`. An invitee validates that metadata, joins through the Steam overlay, the `game_lobby_join_requested` callback, or the launch command line, then connects with `create_client(Steam.getLobbyOwner(lobby_id), 0, [])`. Guest slots bind to the authenticated Steam identity derived by `SteamMultiplayerPeer`; action packets cannot claim a Steam identity. Local ENet deliberately uses a separate development-only reconnect token. Request IDs and cancellation tracking prevent late create/join callbacks from reviving an abandoned session. `SteamMultiplayerPeer` is loaded dynamically so the same project opens and runs without the extension. The production App ID and compatible GodotSteam 4.x/Steam MultiplayerPeer binaries are supplied at packaging time.
+GodotSteam initializes Steamworks and creates a private ten-member lobby: one host, one opponent, and up to eight spectators. The host publishes `game=fog_chess` and protocol `version=3` before making the lobby joinable. The host is the lobby owner and creates `SteamMultiplayerPeer.create_host(0, [])`. An invitee validates that metadata, joins through the Steam overlay, the `game_lobby_join_requested` callback, or the launch command line, then connects with `create_client(Steam.getLobbyOwner(lobby_id), 0, [])`. The bounded hello requests `auto`, `player`, or `spectator`; `auto` claims the guest slot when available and otherwise spectates. Every role binds to the authenticated Steam identity derived by `SteamMultiplayerPeer`; action packets cannot claim a Steam identity. Local ENet deliberately remains two-player and uses a separate development-only reconnect token. Request IDs and cancellation tracking prevent late create/join callbacks from reviving an abandoned session. `SteamMultiplayerPeer` is loaded dynamically so the same project opens and runs without the extension. The production App ID and compatible GodotSteam 4.x/Steam MultiplayerPeer binaries are supplied at packaging time.
 
 ## Message design
 
 All client actions use reliable ordered RPC packets:
 
 ```json
-{"v":2,"match_id":"...","sequence":4,"action_id":"...","type":"move","payload":{"from":12,"to":28,"promotion":"Q"}}
+{"v":3,"match_id":"...","sequence":4,"action_id":"...","type":"move","payload":{"from":12,"to":28,"promotion":"Q"}}
 ```
 
-Only the host accepts actions. Version 2 adds bounded `descend`, `dungeon_move`, `ascend`, and empty-payload `deathmatch_strike` actions. Packets are limited to 4 KiB and validated against exact top-level and action-specific payload shapes before dispatch. Deathmatch accuracy is calculated from authority time; clients cannot submit scores. The host binds Steam peers to transport-authenticated identity (or a clearly development-only ENet token), rejects mismatched match IDs, duplicate/delayed sequences, wrong turns, and invalid phase transitions, then emits a separately filtered `PlayerView` to each peer. Remote failures remain generic. No complete-state replication or generic scene synchronization is used.
+Only the host accepts actions. Version 3 adds bounded Steam role negotiation to the existing `descend`, `dungeon_move`, `ascend`, and empty-payload `deathmatch_strike` protocol. Packets are limited to 4 KiB and validated against exact top-level and action-specific payload shapes before dispatch. Deathmatch accuracy is calculated from authority time; clients cannot submit scores. The host binds Steam peers to transport-authenticated identity (or a clearly development-only ENet token), rejects spectator actions, mismatched match IDs, duplicate/delayed sequences, wrong turns, and invalid phase transitions, then emits a separately filtered `PlayerView` to each player and a dual filtered `SpectatorView` to each spectator. Remote failures remain generic. No complete-state replication or generic scene synchronization is used.
 
 ## Hidden-information controls
 
@@ -86,6 +93,7 @@ Only the host accepts actions. Version 2 adds bounded `descend`, `dungeon_move`,
 - Hot-seat presentation holds the incoming filtered snapshot outside the rendered and accessible UI tree until explicit reveal; board orientation, live status, focus, history, and move audio derive only from the last revealed view.
 - Duck Break receives one local Boolean availability decision rather than a chess snapshot. No target, seed, score, or timing field enters `PlayerView`, protocol messages, authoritative state, replay history, or match results.
 
+
 ## Milestones
 
 1. Pure chess state and move legality with headless tests.
@@ -93,7 +101,7 @@ Only the host accepts actions. Version 2 adds bounded `descend`, `dungeon_move`,
 3. Match lifecycle, clocks, replay protection and reconnection.
 4. Functional 3D board, input, fog, camera and accessible HUD.
 5. Shared ENet local-pair flow, then the GodotSteam peer adapter.
-6. Packaging, two-account Steam certification and presentation polish.
+6. Packaging, three-account Steam player/spectator certification and presentation polish.
 
 ## Testing plan
 
