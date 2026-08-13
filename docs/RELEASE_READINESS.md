@@ -42,7 +42,7 @@ Steam mode derives peer identity from SteamMultiplayerPeer. Do not try to certif
 | --- | --- | --- |
 | Host and invite | A creates a private lobby and invites B through the overlay. | B reaches the lobby with correct color, connected status, and ready state. |
 | Direct lobby launch | Accept an invitation/join request that starts B with `+connect_lobby`. | B joins a compatible lobby, or remains in the menu with a recoverable error; it never opens an unusable game screen. |
-| Metadata rejection | Join a lobby missing `game=fog_chess` or protocol `version=1`. | Join is rejected; no peer or match is active. |
+| Metadata rejection | Join a lobby missing `game=fog_chess` or protocol `version=2`. | Join is rejected; no peer or match is active. |
 | Both colors and fog | Play one game with A White and one with A Black; include legal and rejected fog-blocked attempts. | Each account receives only its filtered view, rejection is generic, and orientation/clocks are correct. |
 | Reconnect identity | Disconnect B during a match, reconnect B, then try to reclaim B's slot from account C. | B can return during grace; C cannot receive B's view or act as B. |
 | Host loss and leave | Stop the host, then leave from both sides with callbacks pending. | Guest receives host-disconnect end state; leave is idempotent; callbacks do not resurrect session/lobby. |

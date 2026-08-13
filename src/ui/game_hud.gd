@@ -17,6 +17,10 @@ signal reduced_motion_changed(enabled: bool)
 signal flip_requested
 signal leave_requested
 signal handoff_revealed
+signal descend_requested
+signal floor_toggle_requested
+signal ascend_requested
+signal deathmatch_strike_requested
 
 var menu_panel: PanelContainer
 var menu_scroll: ScrollContainer
@@ -30,6 +34,7 @@ var turn_label: Label
 var connection_label: Label
 var lobby_detail_label: Label
 var draw_offer_banner: Label
+var dungeon_status_label: Label
 var white_clock: Label
 var black_clock: Label
 var history_label: RichTextLabel
@@ -45,6 +50,9 @@ var accept_draw_button: Button
 var decline_draw_button: Button
 var resign_button: Button
 var leave_button: Button
+var descend_button: Button
+var floor_toggle_button: Button
+var ascend_button: Button
 var promotion_panel: PanelContainer
 var promotion_screen: ColorRect
 var settings_panel: PanelContainer
@@ -57,6 +65,19 @@ var leave_confirmation: ConfirmationDialog
 var handoff_screen: ColorRect
 var handoff_label: Label
 var handoff_button: Button
+var deathmatch_screen: ColorRect
+var deathmatch_panel: PanelContainer
+var deathmatch_summary_label: Label
+var deathmatch_turn_label: Label
+var deathmatch_time_label: Label
+var deathmatch_instruction_label: Label
+var deathmatch_track: Control
+var deathmatch_target: ColorRect
+var deathmatch_marker: ColorRect
+var deathmatch_strike_button: Button
+var deathmatch_return_focus: Control
+var deathmatch_attacker_attempts: Array[ColorRect] = []
+var deathmatch_defender_attempts: Array[ColorRect] = []
 var how_to_play_screen: ColorRect
 var how_to_play_panel: PanelContainer
 var how_to_play_close_button: Button
@@ -74,6 +95,18 @@ var reduced_motion := false
 var settings_store
 var suppress_first_match_explanation := false
 var how_to_play_is_first_match := false
+var dungeon_view: Dictionary = {}
+var descend_selection_available := false
+var ascend_selection_available := false
+var dungeon_phase := ""
+var dungeon_own_turn := false
+var deathmatch_view: Dictionary = {}
+var deathmatch_local_color := ""
+var deathmatch_marker_snapshot_ms := 0
+var deathmatch_marker_snapshot_value := 0.0
+var deathmatch_marker_snapshot_phase := 0.0
+var deathmatch_result_signature := ""
+var deathmatch_strike_available := false
 
 
 func build(settings_path := "", suppress_first_match := false) -> void:
@@ -87,6 +120,7 @@ func build(settings_path := "", suppress_first_match := false) -> void:
 	_create_promotion_panel()
 	_create_settings_panel()
 	_create_leave_confirmation()
+	_create_deathmatch_overlay()
 	_create_handoff_screen()
 	get_viewport().size_changed.connect(_apply_responsive_layout)
 	_apply_responsive_layout()
@@ -115,6 +149,8 @@ func clear_overlays() -> void:
 		how_to_play_screen.visible = false
 	if handoff_screen != null:
 		handoff_screen.visible = false
+	if deathmatch_screen != null:
+		deathmatch_screen.visible = false
 	if toast_label != null:
 		toast_label.visible = false
 	if toast_tween != null and toast_tween.is_valid():
@@ -138,6 +174,17 @@ func enter_game() -> void:
 func update_view(view: Dictionary) -> void:
 	if view.is_empty():
 		return
+	var incoming_dungeon = view.get("dungeon", {})
+	dungeon_view = incoming_dungeon.duplicate(true) if incoming_dungeon is Dictionary else {}
+	var incoming_deathmatch = view.get("deathmatch", {})
+	deathmatch_view = incoming_deathmatch.duplicate(true) if incoming_deathmatch is Dictionary else {}
+	deathmatch_local_color = str(view.get("color", ""))
+	dungeon_phase = str(view.get("phase", ""))
+	dungeon_own_turn = view.get("turn", "") == view.get("color", "")
+	# Network delivery can race HUD construction during startup. Retain the
+	# safe dungeon projection above, but do not touch controls until built.
+	if game_ui == null:
+		return
 	enter_game()
 	var color_name := "White" if view.get("color", "w") == "w" else "Black"
 	var turn_name := "White" if view.get("turn", "w") == "w" else "Black"
@@ -147,7 +194,12 @@ func update_view(view: Dictionary) -> void:
 		control_hint.text = "Ready up when both players are connected"
 	elif phase == "active":
 		turn_label.text = "%s view · %s to move%s" % [color_name, turn_name, " · CHECK" if view.get("in_check", false) else ""]
-		control_hint.text = "Click a piece to preview moves · drag it onto a highlighted square" if view.get("turn", "") == view.get("color", "") else "Waiting for the opponent to move…"
+		if not dungeon_own_turn:
+			control_hint.text = "Waiting for the opponent to move…"
+		elif str(dungeon_view.get("active_floor", "surface")) == "dungeon":
+			control_hint.text = "Dungeon: each piece follows normal chess movement. On the opponent’s side, use Ascend here; an occupied ascent starts a deathmatch."
+		else:
+			control_hint.text = "Click a piece to preview moves · drag it onto a highlighted square" if view.get("turn", "") == view.get("color", "") else "Waiting for the opponent to move…"
 	else:
 		turn_label.text = "%s view · Match ended" % color_name
 		control_hint.text = "Request a rematch or return to the lobby"
@@ -190,6 +242,203 @@ func update_view(view: Dictionary) -> void:
 	accept_draw_button.visible = phase == "active" and opponent_offer
 	decline_draw_button.visible = phase == "active" and opponent_offer
 	invite_button.visible = bool(view.get("can_invite", false))
+	_refresh_dungeon_presentation()
+	_refresh_deathmatch_presentation()
+
+
+func set_descend_selection_available(available: bool) -> void:
+	descend_selection_available = available
+	_refresh_dungeon_presentation()
+
+
+func set_ascend_selection_available(available: bool) -> void:
+	ascend_selection_available = available
+	_refresh_dungeon_presentation()
+
+
+func _refresh_dungeon_presentation() -> void:
+	if dungeon_status_label == null or descend_button == null or floor_toggle_button == null or ascend_button == null:
+		return
+	var is_open := bool(dungeon_view.get("open", false))
+	var own_count := int(dungeon_view.get("own_count", 0))
+	var active_floor := str(dungeon_view.get("active_floor", "surface"))
+	if not is_open:
+		dungeon_status_label.text = "Dungeon: Closed"
+	elif own_count == 0:
+		dungeon_status_label.text = "Dungeon: Open - entry available"
+	else:
+		dungeon_status_label.text = "Dungeon: Your underground pieces: %d" % own_count
+	dungeon_status_label.accessibility_description = dungeon_status_label.text
+	dungeon_status_label.visible = dungeon_phase == "active"
+
+	var can_descend := bool(dungeon_view.get("can_descend", false))
+	descend_button.visible = dungeon_phase == "active" and dungeon_own_turn and can_descend
+	descend_button.disabled = not descend_selection_available
+	var turn_cost := "This descent ends your turn." if bool(dungeon_view.get("descent_consumes_turn", true)) else "This descent is free."
+	var selection_requirement := "Select an eligible surface piece first." if not descend_selection_available else "The selected surface piece can descend."
+	var descend_description := "%s %s" % [selection_requirement, turn_cost]
+	descend_button.tooltip_text = descend_description
+	descend_button.accessibility_description = descend_description
+
+	floor_toggle_button.visible = is_open
+	floor_toggle_button.text = "View surface" if active_floor == "dungeon" else "View dungeon"
+	var floor_description := "Switch to the surface board." if active_floor == "dungeon" else "Switch to your filtered dungeon board."
+	floor_toggle_button.tooltip_text = floor_description
+	floor_toggle_button.accessibility_description = floor_description
+
+	ascend_button.visible = dungeon_phase == "active" and dungeon_own_turn and active_floor == "dungeon" and bool(dungeon_view.get("can_ascend", false))
+	ascend_button.disabled = not ascend_selection_available
+	ascend_button.tooltip_text = "Select an eligible underground piece first." if not ascend_selection_available else "Ascend at this dungeon square. An occupied ascent starts a deathmatch."
+	ascend_button.accessibility_description = ascend_button.tooltip_text
+
+
+func _refresh_deathmatch_presentation() -> void:
+	if deathmatch_screen == null or deathmatch_strike_button == null:
+		return
+	var active := bool(deathmatch_view.get("active", false))
+	if not active:
+		_dismiss_deathmatch()
+		return
+	var was_visible := deathmatch_screen.visible
+	if not was_visible and not is_handoff_visible():
+		deathmatch_return_focus = get_viewport().gui_get_focus_owner() as Control
+	deathmatch_screen.visible = true
+	var role := str(deathmatch_view.get("role", ""))
+	var own_contender := str(deathmatch_view.get("own_contender", "Your contender"))
+	var opponent_contender := str(deathmatch_view.get("opponent_contender", "Opponent contender"))
+	var attacker_piece := own_contender if role == "attacker" else opponent_contender
+	var defender_piece := own_contender if role == "defender" else opponent_contender
+	deathmatch_summary_label.text = "DEATHMATCH\nAttacker: %s · Defender: %s" % [attacker_piece, defender_piece]
+	deathmatch_summary_label.accessibility_description = deathmatch_summary_label.text
+	var current_color := str(deathmatch_view.get("current_color", ""))
+	var participant := _deathmatch_color_name(current_color)
+	deathmatch_turn_label.text = "%s to strike · You are the %s" % [participant, role if not role.is_empty() else "participant"]
+	deathmatch_turn_label.accessibility_description = deathmatch_turn_label.text
+	var attempt_counts = deathmatch_view.get("attempt_counts", {})
+	var own_attempts := _deathmatch_count(attempt_counts, "own")
+	var opponent_attempts := _deathmatch_count(attempt_counts, "opponent")
+	_set_deathmatch_attempts(deathmatch_attacker_attempts, own_attempts if role == "attacker" else opponent_attempts)
+	_set_deathmatch_attempts(deathmatch_defender_attempts, own_attempts if role == "defender" else opponent_attempts)
+	var remaining = deathmatch_view.get("remaining_ms", {})
+	var own_time := _deathmatch_time(remaining, "own")
+	var opponent_time := _deathmatch_time(remaining, "opponent")
+	deathmatch_time_label.text = "Attacker: %s · Defender: %s" % [_format_deathmatch_time(own_time if role == "attacker" else opponent_time), _format_deathmatch_time(own_time if role == "defender" else opponent_time)]
+	deathmatch_time_label.accessibility_description = deathmatch_time_label.text
+	deathmatch_instruction_label.text = "Press Strike when the marker is inside the target. Attacker strikes first; each side has three attempts."
+	deathmatch_marker_snapshot_value = clampf(float(deathmatch_view.get("marker_value", 0.0)) / 100.0, 0.0, 1.0)
+	deathmatch_marker_snapshot_phase = fposmod(float(deathmatch_view.get("marker_phase", 0.0)), 1.0)
+	deathmatch_marker_snapshot_ms = Time.get_ticks_msec()
+	_layout_deathmatch_meter(deathmatch_marker_snapshot_value)
+	var strike_available := _can_request_deathmatch_strike()
+	deathmatch_strike_button.disabled = not strike_available
+	deathmatch_strike_button.text = "Strike now" if strike_available else "Waiting for %s" % participant
+	deathmatch_strike_button.tooltip_text = "Submit one timing strike to the authority." if strike_available else "Wait for your turn to strike."
+	deathmatch_strike_button.accessibility_description = deathmatch_strike_button.tooltip_text
+	if strike_available and (not was_visible or not deathmatch_strike_available) and not is_handoff_visible():
+		deathmatch_strike_button.grab_focus()
+	deathmatch_strike_available = strike_available
+
+
+func _dismiss_deathmatch() -> void:
+	if deathmatch_screen == null or not deathmatch_screen.visible:
+		return
+	deathmatch_screen.visible = false
+	deathmatch_strike_available = false
+	var result = deathmatch_view.get("result", {})
+	if result is Dictionary and not result.is_empty():
+		var signature := JSON.stringify(result)
+		if signature != deathmatch_result_signature:
+			deathmatch_result_signature = signature
+			show_notice(_deathmatch_result_copy(result))
+	if is_instance_valid(deathmatch_return_focus) and deathmatch_return_focus.is_visible_in_tree() and not is_handoff_visible():
+		deathmatch_return_focus.grab_focus()
+	elif deathmatch_strike_button.has_focus():
+		deathmatch_strike_button.release_focus()
+	deathmatch_return_focus = null
+
+
+func _can_request_deathmatch_strike() -> bool:
+	return is_deathmatch_visible() and not is_handoff_visible() and bool(deathmatch_view.get("active", false)) and deathmatch_local_color == str(deathmatch_view.get("current_color", ""))
+
+
+func _request_deathmatch_strike() -> void:
+	if _can_request_deathmatch_strike():
+		deathmatch_strike_requested.emit()
+
+
+func _is_deathmatch_strike_event(event: InputEvent) -> bool:
+	if not event.is_pressed():
+		return false
+	if event is InputEventKey and (event as InputEventKey).echo:
+		return false
+	if event.is_action_pressed("ui_accept"):
+		return true
+	return event is InputEventKey and (event as InputEventKey).keycode == KEY_SPACE
+
+
+func _process(_delta: float) -> void:
+	if not is_deathmatch_visible() or is_handoff_visible() or not bool(deathmatch_view.get("active", false)):
+		return
+	var phase := fposmod(deathmatch_marker_snapshot_phase + float(Time.get_ticks_msec() - deathmatch_marker_snapshot_ms) / 2000.0, 1.0)
+	_layout_deathmatch_meter(_deathmatch_marker_value_for_phase(phase))
+
+
+func _deathmatch_marker_value_for_phase(phase: float) -> float:
+	var normalized := fposmod(phase, 1.0)
+	return normalized * 2.0 if normalized <= 0.5 else 2.0 - normalized * 2.0
+
+
+func _layout_deathmatch_meter(marker_value: float) -> void:
+	if deathmatch_track == null or deathmatch_target == null or deathmatch_marker == null:
+		return
+	var width := deathmatch_track.size.x
+	var height := deathmatch_track.size.y
+	if width <= 0.0 or height <= 0.0:
+		return
+	var target_width := clampf(float(deathmatch_view.get("target_width", 16.0)) / 100.0, 0.0, 1.0)
+	var target_center := clampf(float(deathmatch_view.get("target_center", 50.0)) / 100.0, 0.0, 1.0)
+	var target_left := clampf(target_center - target_width * 0.5, 0.0, 1.0)
+	var target_right := clampf(target_center + target_width * 0.5, 0.0, 1.0)
+	deathmatch_target.position = Vector2(target_left * width, 6.0)
+	deathmatch_target.size = Vector2((target_right - target_left) * width, maxf(4.0, height - 12.0))
+	var marker_width := deathmatch_marker.size.x
+	deathmatch_marker.position = Vector2(clampf(marker_value * width - marker_width * 0.5, 0.0, width - marker_width), 2.0)
+	deathmatch_marker.size.y = maxf(4.0, height - 4.0)
+
+
+func _set_deathmatch_attempts(indicators: Array[ColorRect], attempts: int) -> void:
+	for index in range(indicators.size()):
+		indicators[index].color = Color("#ffd166") if index < attempts else Color("#24455f")
+
+
+func _deathmatch_count(attempt_counts, key: String) -> int:
+	if not attempt_counts is Dictionary:
+		return 0
+	return clampi(int(attempt_counts.get(key, 0)), 0, 3)
+
+
+func _deathmatch_time(remaining, key: String) -> int:
+	if not remaining is Dictionary:
+		return 0
+	return int(remaining.get(key, 0))
+
+
+func _deathmatch_color_name(color: String) -> String:
+	return "White" if color == "w" else "Black" if color == "b" else "Current player"
+
+
+func _format_deathmatch_time(milliseconds: int) -> String:
+	return "%.1fs" % (maxi(milliseconds, 0) / 1000.0)
+
+
+func _deathmatch_result_copy(result: Dictionary) -> String:
+	var outcome := "%s %s" % [str(result.get("type", "")), str(result.get("reason", ""))]
+	if outcome.contains("timeout") or outcome.contains("disconnect") or outcome.contains("tie") or outcome.contains("draw"):
+		return "Deathmatch ended. Both pieces survived."
+	var winner := str(result.get("winner_color", result.get("winner", "")))
+	if winner in ["w", "b"]:
+		return "Deathmatch resolved: %s piece survived." % _deathmatch_color_name(winner)
+	return "Deathmatch ended. Both pieces survived."
 
 
 func set_lobby_label(text: String) -> void:
@@ -260,10 +509,17 @@ func reveal_handoff() -> void:
 
 func complete_handoff_reveal() -> void:
 	handoff_screen.visible = false
+	if handoff_button.has_focus():
+		handoff_button.release_focus()
+	_refresh_deathmatch_presentation()
 
 
 func is_handoff_visible() -> bool:
 	return handoff_screen != null and handoff_screen.visible
+
+
+func is_deathmatch_visible() -> bool:
+	return deathmatch_screen != null and deathmatch_screen.visible
 
 
 func handoff_cues_enabled() -> bool:
@@ -271,7 +527,7 @@ func handoff_cues_enabled() -> bool:
 
 
 func has_blocking_dialog() -> bool:
-	return promotion_screen.visible or settings_panel.visible or is_handoff_visible() or leave_confirmation.visible or how_to_play_screen.visible
+	return promotion_screen.visible or settings_panel.visible or is_handoff_visible() or is_deathmatch_visible() or leave_confirmation.visible or how_to_play_screen.visible
 
 
 func show_how_to_play(first_match := false) -> void:
@@ -301,6 +557,10 @@ func set_board_focus_description(text: String) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if _can_request_deathmatch_strike() and _is_deathmatch_strike_event(event):
+		_request_deathmatch_strike()
+		get_viewport().set_input_as_handled()
+		return
 	var cancel_pressed := event.is_action_pressed("ui_cancel") or (InputMap.has_action("board_nav_cancel") and event.is_action_pressed("board_nav_cancel"))
 	if cancel_pressed and promotion_screen.visible:
 		cancel_promotion()
@@ -340,6 +600,10 @@ func selected_options() -> Dictionary:
 func _create_game_ui() -> void:
 	game_ui = Control.new()
 	game_ui.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	# The HUD root covers the viewport for responsive layout, but its transparent
+	# background must not consume board pointer events. Interactive panels and
+	# blocking overlays remain normal STOP controls in their own bounds.
+	game_ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(game_ui)
 
 	top_panel = PanelContainer.new()
@@ -393,6 +657,12 @@ func _create_game_ui() -> void:
 	draw_offer_banner.accessibility_live = 1 # AccessibilityLiveMode: polite.
 	draw_offer_banner.visible = false
 	right_box.add_child(draw_offer_banner)
+	dungeon_status_label = _label("", 14, Color("#b8c9d6"))
+	dungeon_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	dungeon_status_label.accessibility_name = "Dungeon status"
+	dungeon_status_label.accessibility_live = 1 # AccessibilityLiveMode: polite.
+	dungeon_status_label.visible = false
+	right_box.add_child(dungeon_status_label)
 	control_hint = _label("Click a piece to preview moves · drag it onto a highlighted square", 13, Color("#91a8bb"))
 	control_hint.custom_minimum_size = Vector2(0, 42)
 	control_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -426,6 +696,15 @@ func _create_game_ui() -> void:
 	actions_flow.add_theme_constant_override("separation", 10)
 	actions_scroll.add_child(actions_flow)
 	ready_button = _button("Ready", func(): ready_pressed.emit(), true)
+	descend_button = _button("Descend into the dungeon", func(): descend_requested.emit(), true)
+	descend_button.accessibility_name = "Descend into the dungeon"
+	descend_button.visible = false
+	floor_toggle_button = _button("View dungeon", func(): floor_toggle_requested.emit())
+	floor_toggle_button.accessibility_name = "Dungeon floor view"
+	floor_toggle_button.visible = false
+	ascend_button = _button("Ascend here", func(): ascend_requested.emit(), true)
+	ascend_button.accessibility_name = "Ascend here"
+	ascend_button.visible = false
 	draw_button = _button("Offer draw", func(): action_pressed.emit("offer_draw"))
 	accept_draw_button = _button("Accept draw", func(): action_pressed.emit("accept_draw"), true)
 	decline_draw_button = _button("Decline draw", func(): action_pressed.emit("decline_draw"))
@@ -439,9 +718,9 @@ func _create_game_ui() -> void:
 	leave_button = _button("Main menu", _request_leave)
 	leave_button.tooltip_text = "Leave this match and return to the main menu"
 	leave_button.accessibility_description = "Opens a confirmation before leaving the current match."
-	for button in [ready_button, draw_button, accept_draw_button, decline_draw_button, resign_button, rematch_button, invite_button, flip_button, how_button, settings_button, leave_button]:
+	for button in [ready_button, descend_button, floor_toggle_button, ascend_button, draw_button, accept_draw_button, decline_draw_button, resign_button, rematch_button, invite_button, flip_button, how_button, settings_button, leave_button]:
 		actions_flow.add_child(button)
-	for phase_button in [ready_button, draw_button, accept_draw_button, decline_draw_button, resign_button, rematch_button, invite_button]:
+	for phase_button in [ready_button, descend_button, floor_toggle_button, ascend_button, draw_button, accept_draw_button, decline_draw_button, resign_button, rematch_button, invite_button]:
 		phase_button.visible = false
 
 	toast_label = _label("", 17, Color.WHITE)
@@ -558,7 +837,7 @@ func _create_how_to_play() -> void:
 	heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(heading)
 	var explanation := Label.new()
-	explanation.text = "Visibility\nYou always see your pieces and the squares they can see. Sliding pieces reveal through the first occupied square; pawns reveal forward movement squares and capture diagonals.\n\nMoves under fog\nHighlights are possibilities calculated only from what you can see. A hidden blocker or attack can still make a move illegal, so the authority replies only ‘Move rejected’ without identifying the hidden cause. ‘Opponent moved’ means you could not observe both ends of that move.\n\nPrivate handoff\nIn hot-seat play, the next filtered view remains sealed—including status and announcements—until the receiving player chooses Reveal.\n\nPlay modes\nHot-seat shares one device. Local pair is a loopback development mode. Steam uses a private invite; raw lobby IDs are kept under Advanced for development and recovery."
+	explanation.text = "Visibility\nYou always see your pieces and the squares they can see. Sliding pieces reveal through the first occupied square; pawns reveal forward movement squares and capture diagonals.\n\nMoves under fog\nHighlights are possibilities calculated only from what you can see. A hidden blocker or attack can still make a move illegal, so the authority replies only ‘Move rejected’ without identifying the hidden cause. ‘Opponent moved’ means you could not observe both ends of that move.\n\nDungeon\nSelect a surface piece and choose Descend into the dungeon. Each player may keep multiple underground pieces, with their counts never more than one apart. A descent uses your turn when the counts are equal and is free when you trail by one. Underground, each piece follows normal chess movement. You may ascend only on the opponent’s side.\n\nDeathmatch\nAn occupied ascent starts an alternating timing duel. Each player has three attempts and a 15-second time bank. Press Space, Enter, or Strike now when the marker reaches the target. Piece matchups modify the score: queen always defeats pawn, while skill can overturn every other mismatch. Timeout, disconnect, or tie leaves both pieces alive; a decisive winner keeps the contested square.\n\nPrivate handoff\nIn hot-seat play, the next filtered view remains sealed—including status and announcements—until the receiving player chooses Reveal.\n\nPlay modes\nHot-seat shares one device. Local pair is a loopback development mode. Steam uses a private invite; raw lobby IDs are kept under Advanced for development and recovery."
 	explanation.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	explanation.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	explanation.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -688,6 +967,90 @@ func _request_leave() -> void:
 	leave_confirmation.popup_centered(Vector2i(460, 220))
 
 
+func _create_deathmatch_overlay() -> void:
+	deathmatch_screen = ColorRect.new()
+	deathmatch_screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	deathmatch_screen.color = Color(0.01, 0.02, 0.03, 0.88)
+	deathmatch_screen.mouse_filter = Control.MOUSE_FILTER_STOP
+	deathmatch_screen.accessibility_name = "Deathmatch timing duel"
+	deathmatch_screen.accessibility_description = "A private timing duel is active. Board controls are unavailable until it resolves."
+	deathmatch_screen.visible = false
+	add_child(deathmatch_screen)
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	deathmatch_screen.add_child(center)
+	deathmatch_panel = PanelContainer.new()
+	deathmatch_panel.custom_minimum_size = Vector2(580, 400)
+	deathmatch_panel.add_theme_stylebox_override("panel", _panel_style(Color(0.025, 0.045, 0.07, 0.99), 24))
+	center.add_child(deathmatch_panel)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 10)
+	deathmatch_panel.add_child(box)
+	deathmatch_summary_label = _label("DEATHMATCH", 22, Color("#f3e7c9"))
+	deathmatch_summary_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	deathmatch_summary_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	deathmatch_summary_label.accessibility_name = "Deathmatch contenders"
+	deathmatch_summary_label.accessibility_live = 1 # AccessibilityLiveMode: polite.
+	box.add_child(deathmatch_summary_label)
+	deathmatch_turn_label = _label("", 16, Color("#ffd166"))
+	deathmatch_turn_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	deathmatch_turn_label.accessibility_name = "Deathmatch turn"
+	deathmatch_turn_label.accessibility_live = 1 # AccessibilityLiveMode: assertive.
+	box.add_child(deathmatch_turn_label)
+	box.add_child(_deathmatch_attempt_row("ATTACKER ATTEMPTS", deathmatch_attacker_attempts))
+	box.add_child(_deathmatch_attempt_row("DEFENDER ATTEMPTS", deathmatch_defender_attempts))
+	deathmatch_time_label = _label("", 15, Color("#b8c9d6"))
+	deathmatch_time_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	deathmatch_time_label.accessibility_name = "Deathmatch remaining time"
+	deathmatch_time_label.accessibility_live = 1 # AccessibilityLiveMode: polite.
+	box.add_child(deathmatch_time_label)
+	deathmatch_track = Control.new()
+	deathmatch_track.custom_minimum_size = Vector2(480, 42)
+	deathmatch_track.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	deathmatch_track.accessibility_name = "Deathmatch timing meter"
+	deathmatch_track.accessibility_description = "Strike when the moving marker reaches the target zone."
+	box.add_child(deathmatch_track)
+	var track_background := ColorRect.new()
+	track_background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	track_background.color = Color("#183047")
+	track_background.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	deathmatch_track.add_child(track_background)
+	deathmatch_target = ColorRect.new()
+	deathmatch_target.color = Color("#1f9d7a")
+	deathmatch_target.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	deathmatch_track.add_child(deathmatch_target)
+	deathmatch_marker = ColorRect.new()
+	deathmatch_marker.color = Color("#ffd166")
+	deathmatch_marker.size = Vector2(6, 38)
+	deathmatch_marker.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	deathmatch_track.add_child(deathmatch_marker)
+	deathmatch_track.resized.connect(func(): _layout_deathmatch_meter(deathmatch_marker_snapshot_value))
+	deathmatch_instruction_label = _label("", 14, Color("#91a8bb"))
+	deathmatch_instruction_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	deathmatch_instruction_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	deathmatch_instruction_label.accessibility_name = "Deathmatch instructions"
+	box.add_child(deathmatch_instruction_label)
+	deathmatch_strike_button = _button("Strike now", _request_deathmatch_strike, true)
+	deathmatch_strike_button.accessibility_name = "Strike now"
+	box.add_child(deathmatch_strike_button)
+
+
+func _deathmatch_attempt_row(label_text: String, indicators: Array[ColorRect]) -> Control:
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 8)
+	row.add_child(_label(label_text, 13, Color("#71899c")))
+	for index in range(3):
+		var indicator := ColorRect.new()
+		indicator.custom_minimum_size = Vector2(16, 16)
+		indicator.color = Color("#24455f")
+		indicator.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		indicator.accessibility_name = "%s attempt %d" % [label_text.capitalize(), index + 1]
+		row.add_child(indicator)
+		indicators.append(indicator)
+	return row
+
+
 func _apply_responsive_layout(for_size := Vector2.ZERO) -> void:
 	if top_panel == null:
 		return
@@ -718,6 +1081,8 @@ func _apply_responsive_layout(for_size := Vector2.ZERO) -> void:
 	settings_panel.size = settings_size
 	if how_to_play_panel != null:
 		how_to_play_panel.custom_minimum_size = Vector2(min(620.0, viewport_size.x - edge * 2.0), min(430.0, viewport_size.y - edge * 2.0))
+	if deathmatch_panel != null:
+		deathmatch_panel.custom_minimum_size = Vector2(min(580.0, viewport_size.x - edge * 2.0), min(400.0, viewport_size.y - edge * 2.0))
 	toast_label.position = Vector2(max(edge, (viewport_size.x - 500.0) * 0.5), rail_top)
 	toast_label.size.x = min(500.0, viewport_size.x - edge * 2.0)
 

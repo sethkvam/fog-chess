@@ -21,6 +21,18 @@ var fog_mist_material: ShaderMaterial
 var piece_nodes: Dictionary = {}
 var fog_nodes: Dictionary = {}
 var highlight_nodes: Dictionary = {}
+var dungeon_piece_nodes: Dictionary = {}
+var dungeon_fog_nodes: Dictionary = {}
+var dungeon_highlight_nodes: Dictionary = {}
+var surface_root: Node3D
+var dungeon_root: Node3D
+var active_floor := "surface"
+var surface_light_faint_material: StandardMaterial3D
+var surface_dark_faint_material: StandardMaterial3D
+var surface_base_material: StandardMaterial3D
+var surface_base_faint_material: StandardMaterial3D
+var surface_white_piece_faint_material: StandardMaterial3D
+var surface_black_piece_faint_material: StandardMaterial3D
 var keyboard_focus_node: Node3D
 var coordinate_labels: Array[Label3D] = []
 var white_file_labels: Array[Label3D] = []
@@ -58,72 +70,103 @@ func _process(delta: float) -> void:
 	for square in fog_nodes:
 		var node: Node3D = fog_nodes[square]
 		node.position.y = 0.32 + sin(elapsed * 0.72 + int(square) * 0.83) * 0.018
+	for square in dungeon_fog_nodes:
+		var dungeon_node: Node3D = dungeon_fog_nodes[square]
+		dungeon_node.position.y = 0.32 + sin(elapsed * 0.72 + int(square) * 0.83) * 0.018
 
 
 func set_view(view: Dictionary, motion_reduced := false) -> void:
 	var previous_color := str(current_view.get("color", ""))
+	var previous_floor := active_floor
 	reduced_motion = motion_reduced
 	if reduced_motion:
 		elapsed = 0.0
 		for square in fog_nodes:
 			fog_nodes[square].position.y = 0.32
+		for square in dungeon_fog_nodes:
+			dungeon_fog_nodes[square].position.y = 0.32
 	_set_fog_motion(0.0 if reduced_motion else 1.0)
 	current_view = view.duplicate(true)
+	var dungeon: Dictionary = current_view.get("dungeon", {})
+	var dungeon_open: bool = bool(dungeon.get("open", false))
+	var requested_floor := str(dungeon.get("active_floor", "surface"))
+	active_floor = "dungeon" if requested_floor == "dungeon" and dungeon_open else "surface"
 	var next_color := str(current_view.get("color", ""))
-	if keyboard_focus_square >= 0 and (next_color != previous_color or current_view.get("phase", "") != "active"):
+	if keyboard_focus_square >= 0 and (next_color != previous_color or current_view.get("phase", "") != "active" or active_floor != previous_floor):
 		clear_keyboard_focus()
+	var surface_visible: Array = current_view.get("visible_squares", [])
+	piece_nodes = _update_floor_pieces(piece_nodes, current_view.get("pieces", []), surface_visible, surface_root, "surface")
+	dungeon_piece_nodes = _update_floor_pieces(dungeon_piece_nodes, dungeon.get("pieces", []), dungeon.get("visible_squares", []), dungeon_root, "dungeon")
+	_update_fog(surface_visible, fog_nodes)
+	_update_fog(dungeon.get("visible_squares", []), dungeon_fog_nodes)
+	dungeon_root.visible = dungeon_open
+	_set_floor_presentation(active_floor == "dungeon" and dungeon_open)
+	if drag_origin_square >= 0:
+		var dragged_code := str(dragged_piece.get_meta("code", "")) if is_instance_valid(dragged_piece) else ""
+		var active_pieces := _active_pieces()
+		if not active_pieces.has(drag_origin_square) or str(active_pieces[drag_origin_square]) != dragged_code:
+			_clear_drag_tracking()
+
+
+func set_active_floor(floor: String) -> void:
+	if floor not in ["surface", "dungeon"]:
+		return
+	if floor == "dungeon" and not dungeon_root.visible:
+		return
+	if active_floor == floor:
+		return
+	active_floor = floor
+	clear_keyboard_focus()
+	clear_highlights()
+	_set_floor_presentation(active_floor == "dungeon")
+
+
+func _update_floor_pieces(existing_nodes: Dictionary, pieces: Array, visible: Array, parent: Node3D, floor: String) -> Dictionary:
 	var next_pieces := {}
-	for piece in view.get("pieces", []):
-		next_pieces[int(piece.square)] = str(piece.code)
+	for piece in pieces:
+		if piece is Dictionary and piece.has("square") and piece.has("code"):
+			next_pieces[int(piece.square)] = str(piece.code)
 	var used_old := {}
 	var next_nodes := {}
-	var visible: Array = view.get("visible_squares", [])
-
 	for square in next_pieces:
 		var code: String = next_pieces[square]
-		if piece_nodes.has(square) and str(piece_nodes[square].get_meta("code")) == code:
-			next_nodes[square] = piece_nodes[square]
+		if existing_nodes.has(square) and str(existing_nodes[square].get_meta("code")) == code:
+			next_nodes[square] = existing_nodes[square]
 			used_old[square] = true
 			continue
 		var source_square := -1
-		for old_square in piece_nodes:
+		for old_square in existing_nodes:
 			if used_old.has(old_square) or next_pieces.has(old_square):
 				continue
-			if str(piece_nodes[old_square].get_meta("code")) == code and visible.has(old_square) and visible.has(square):
+			if str(existing_nodes[old_square].get_meta("code")) == code and visible.has(old_square) and visible.has(square):
 				source_square = int(old_square)
 				break
 		if source_square >= 0:
-			var reused: Node3D = piece_nodes[source_square]
+			var reused: Node3D = existing_nodes[source_square]
 			reused.scale = Vector3.ONE
 			used_old[source_square] = true
 			next_nodes[square] = reused
 			if reduced_motion:
-				reused.position = _piece_position(square)
+				reused.position = _piece_position(square, floor)
 			else:
 				var tween := create_tween().set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
-				tween.tween_property(reused, "position", _piece_position(square), 0.24)
+				tween.tween_property(reused, "position", _piece_position(square, floor), 0.24)
 		else:
 			var created := _create_piece(code)
-			created.position = _piece_position(square)
-			add_child(created)
+			created.position = _piece_position(square, floor)
+			parent.add_child(created)
 			next_nodes[square] = created
-
-	for old_square in piece_nodes:
+	for old_square in existing_nodes:
 		if used_old.has(old_square):
 			continue
-		var old_node: Node3D = piece_nodes[old_square]
+		var old_node: Node3D = existing_nodes[old_square]
 		if visible.has(old_square) and not reduced_motion:
 			var tween := create_tween()
 			tween.tween_property(old_node, "scale", Vector3.ZERO, 0.14)
 			tween.tween_callback(old_node.queue_free)
 		else:
 			old_node.queue_free()
-	piece_nodes = next_nodes
-	_update_fog(visible)
-	if drag_origin_square >= 0:
-		var dragged_code := str(dragged_piece.get_meta("code", "")) if is_instance_valid(dragged_piece) else ""
-		if not next_pieces.has(drag_origin_square) or str(next_pieces[drag_origin_square]) != dragged_code:
-			_clear_drag_tracking()
+	return next_nodes
 
 
 func set_highlights(selected: int, candidates: Array) -> void:
@@ -131,17 +174,19 @@ func set_highlights(selected: int, candidates: Array) -> void:
 	highlighted_candidates.clear()
 	for candidate in candidates:
 		highlighted_candidates.append(int(candidate))
-	for square in highlight_nodes:
-		highlight_nodes[square].visible = false
-	if selected >= 0 and highlight_nodes.has(selected):
-		highlight_nodes[selected].material_override = selected_material
-		highlight_nodes[selected].scale = Vector3.ONE
-		highlight_nodes[selected].visible = true
+	for nodes in [highlight_nodes, dungeon_highlight_nodes]:
+		for square in nodes:
+			nodes[square].visible = false
+	var active_highlights := _active_highlight_nodes()
+	if selected >= 0 and active_highlights.has(selected):
+		active_highlights[selected].material_override = selected_material
+		active_highlights[selected].scale = Vector3.ONE
+		active_highlights[selected].visible = true
 	for square in candidates:
-		if highlight_nodes.has(square):
-			highlight_nodes[square].material_override = candidate_material
-			highlight_nodes[square].scale = Vector3(0.38, 1.0, 0.38)
-			highlight_nodes[square].visible = true
+		if active_highlights.has(square):
+			active_highlights[square].material_override = candidate_material
+			active_highlights[square].scale = Vector3(0.38, 1.0, 0.38)
+			active_highlights[square].visible = true
 
 
 func clear_highlights() -> void:
@@ -167,11 +212,12 @@ func orient_coordinates(color: String) -> void:
 
 
 func begin_piece_drag(square: int) -> void:
-	if not pointer_down or not piece_nodes.has(square):
+	var active_nodes := _active_piece_nodes()
+	if not pointer_down or not active_nodes.has(square):
 		return
 	if drag_tween != null and drag_tween.is_valid():
 		drag_tween.kill()
-	dragged_piece = piece_nodes[square]
+	dragged_piece = active_nodes[square]
 	drag_origin_square = square
 	drag_original_position = dragged_piece.position
 	var pointer_world := _point_on_drag_plane(press_screen_position, drag_original_position.y + 0.42)
@@ -264,13 +310,14 @@ func _pointer_released(screen_position: Vector2) -> void:
 func _set_drop_hover(square: int) -> void:
 	if drag_hover_square == square:
 		return
-	if drag_hover_square >= 0 and highlighted_candidates.has(drag_hover_square) and highlight_nodes.has(drag_hover_square):
-		highlight_nodes[drag_hover_square].material_override = candidate_material
-		highlight_nodes[drag_hover_square].scale = Vector3(0.38, 1.0, 0.38)
+	var active_highlights := _active_highlight_nodes()
+	if drag_hover_square >= 0 and highlighted_candidates.has(drag_hover_square) and active_highlights.has(drag_hover_square):
+		active_highlights[drag_hover_square].material_override = candidate_material
+		active_highlights[drag_hover_square].scale = Vector3(0.38, 1.0, 0.38)
 	drag_hover_square = square
-	if highlighted_candidates.has(square) and highlight_nodes.has(square):
-		highlight_nodes[square].material_override = drop_target_material
-		highlight_nodes[square].scale = Vector3(0.72, 1.0, 0.72)
+	if highlighted_candidates.has(square) and active_highlights.has(square):
+		active_highlights[square].material_override = drop_target_material
+		active_highlights[square].scale = Vector3(0.72, 1.0, 0.72)
 
 
 func _clear_drag_tracking() -> void:
@@ -288,7 +335,7 @@ func _square_from_screen(screen_position: Vector2) -> int:
 	var origin := camera.project_ray_origin(screen_position)
 	var end := origin + camera.project_ray_normal(screen_position) * 100.0
 	var query := PhysicsRayQueryParameters3D.create(origin, end)
-	query.collision_mask = 1
+	query.collision_mask = 2 if active_floor == "dungeon" else 1
 	var hit := get_world_3d().direct_space_state.intersect_ray(query)
 	if not hit.is_empty() and hit.collider.has_meta("square"):
 		return int(hit.collider.get_meta("square"))
@@ -307,7 +354,7 @@ func _point_on_drag_plane(screen_position: Vector2, height: float) -> Vector3:
 func _update_pointer_cursor(screen_position: Vector2) -> void:
 	var square := _square_from_screen(screen_position)
 	var piece_code := ""
-	for piece in current_view.get("pieces", []):
+	for piece in _active_piece_list():
 		if int(piece.square) == square:
 			piece_code = str(piece.code)
 			break
@@ -363,19 +410,23 @@ func _ui_owns_navigation() -> bool:
 
 
 func _board_navigation_available() -> bool:
-	return current_view.get("phase", "") == "active" and current_view.get("color", "") in ["w", "b"]
+	return (
+		current_view.get("phase", "") == "active"
+		and current_view.get("color", "") in ["w", "b"]
+		and not bool(current_view.get("deathmatch", {}).get("active", false))
+	)
 
 
 func _navigation_start_square() -> int:
 	var color := str(current_view.get("color", ""))
 	if selected_highlight_square >= 0:
-		for piece in current_view.get("pieces", []):
+		for piece in _active_piece_list():
 			if int(piece.get("square", -1)) == selected_highlight_square and str(piece.get("code", "")).begins_with(color):
 				return selected_highlight_square
-	for piece in current_view.get("pieces", []):
+	for piece in _active_piece_list():
 		if str(piece.get("code", "")) == color + "K":
 			return int(piece.get("square", -1))
-	for piece in current_view.get("pieces", []):
+	for piece in _active_piece_list():
 		if str(piece.get("code", "")).begins_with(color):
 			return int(piece.get("square", -1))
 	return 4 if color == "w" else 60
@@ -394,7 +445,7 @@ func _set_keyboard_focus(square: int) -> void:
 	if keyboard_focus_square == square and keyboard_focus_node.visible:
 		return
 	keyboard_focus_square = square
-	keyboard_focus_node.position = _square_position(square) + Vector3(0, 0.86, 0)
+	keyboard_focus_node.position = _square_position(square, active_floor) + Vector3(0, 0.86, 0)
 	keyboard_focus_node.visible = true
 	keyboard_focus_changed.emit(square)
 
@@ -431,6 +482,12 @@ func _create_materials() -> void:
 	black_piece_material.emission_enabled = true
 	black_piece_material.emission = Color("#203e52")
 	black_piece_material.emission_energy_multiplier = 0.18
+	surface_light_faint_material = _faint_material(light_material, 0.055)
+	surface_dark_faint_material = _faint_material(dark_material, 0.055)
+	surface_base_material = _material(Color("#14202c"), 0.5, 0.35)
+	surface_base_faint_material = _faint_material(surface_base_material, 0.065)
+	surface_white_piece_faint_material = _faint_material(white_piece_material, 0.075)
+	surface_black_piece_faint_material = _faint_material(black_piece_material, 0.075)
 	selected_material = _material(Color("#ffd166"), 0.4, 0.0)
 	selected_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	selected_material.albedo_color.a = 0.72
@@ -461,13 +518,37 @@ func _create_materials() -> void:
 
 
 func _build_board() -> void:
+	surface_root = Node3D.new()
+	surface_root.name = "SurfaceFloor"
+	add_child(surface_root)
+	dungeon_root = Node3D.new()
+	dungeon_root.name = "DungeonFloor"
+	dungeon_root.position.y = -1.45
+	dungeon_root.visible = false
+	add_child(dungeon_root)
+	_build_floor(surface_root, "surface", 1, piece_nodes, fog_nodes, highlight_nodes)
+	_build_floor(dungeon_root, "dungeon", 2, dungeon_piece_nodes, dungeon_fog_nodes, dungeon_highlight_nodes)
+
+	keyboard_focus_node = Node3D.new()
+	keyboard_focus_node.name = "KeyboardFocusCursor"
+	keyboard_focus_node.visible = false
+	add_child(keyboard_focus_node)
+	_add_focus_edge(Vector3(0.0, 0.0, -0.44), Vector3(0.94, 0.035, 0.065))
+	_add_focus_edge(Vector3(0.0, 0.0, 0.44), Vector3(0.94, 0.035, 0.065))
+	_add_focus_edge(Vector3(-0.44, 0.0, 0.0), Vector3(0.065, 0.035, 0.94))
+	_add_focus_edge(Vector3(0.44, 0.0, 0.0), Vector3(0.065, 0.035, 0.94))
+	_build_coordinate_labels()
+
+
+func _build_floor(parent: Node3D, floor: String, collision_layer: int, floor_piece_nodes: Dictionary, floor_fog_nodes: Dictionary, floor_highlight_nodes: Dictionary) -> void:
 	var base := MeshInstance3D.new()
 	var base_mesh := BoxMesh.new()
 	base_mesh.size = Vector3(9.0, 0.42, 9.0)
 	base.mesh = base_mesh
 	base.position.y = -0.22
-	base.material_override = _material(Color("#14202c"), 0.5, 0.35)
-	add_child(base)
+	base.material_override = surface_base_material.duplicate() if floor == "surface" else _material(Color("#14202c"), 0.5, 0.35)
+	base.name = "BoardBase"
+	parent.add_child(base)
 
 	var square_mesh := BoxMesh.new()
 	square_mesh.size = Vector3(0.98, 0.16, 0.98)
@@ -489,9 +570,9 @@ func _build_board() -> void:
 		for file in range(8):
 			var square := rank * 8 + file
 			var body := StaticBody3D.new()
-			body.position = _square_position(square)
+			body.position = _floor_local_square_position(square)
 			body.set_meta("square", square)
-			body.collision_layer = 1
+			body.collision_layer = collision_layer
 			var mesh_instance := MeshInstance3D.new()
 			mesh_instance.mesh = square_mesh
 			mesh_instance.material_override = light_material if (file + rank) % 2 == 0 else dark_material
@@ -499,19 +580,19 @@ func _build_board() -> void:
 			var collision := CollisionShape3D.new()
 			collision.shape = collision_shape
 			body.add_child(collision)
-			add_child(body)
+			parent.add_child(body)
 
 			var highlight := MeshInstance3D.new()
 			highlight.mesh = highlight_mesh
-			highlight.position = _square_position(square) + Vector3(0, 0.105, 0)
+			highlight.position = _floor_local_square_position(square) + Vector3(0, 0.105, 0)
 			highlight.visible = false
 			highlight.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			add_child(highlight)
-			highlight_nodes[square] = highlight
+			parent.add_child(highlight)
+			floor_highlight_nodes[square] = highlight
 
 			var fog_tile := Node3D.new()
 			fog_tile.name = "Fog_%d" % square
-			fog_tile.position = _square_position(square) + Vector3(0, 0.32, 0)
+			fog_tile.position = _floor_local_square_position(square) + Vector3(0, 0.32, 0)
 			var fog_volume := MeshInstance3D.new()
 			fog_volume.name = "DenseVeil"
 			fog_volume.mesh = fog_mesh
@@ -539,17 +620,11 @@ func _build_board() -> void:
 			fog_mist.material_override = fog_mist_material
 			fog_mist.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			fog_tile.add_child(fog_mist)
-			add_child(fog_tile)
-			fog_nodes[square] = fog_tile
+			parent.add_child(fog_tile)
+			floor_fog_nodes[square] = fog_tile
 
-	keyboard_focus_node = Node3D.new()
-	keyboard_focus_node.name = "KeyboardFocusCursor"
-	keyboard_focus_node.visible = false
-	add_child(keyboard_focus_node)
-	_add_focus_edge(Vector3(0.0, 0.0, -0.44), Vector3(0.94, 0.035, 0.065))
-	_add_focus_edge(Vector3(0.0, 0.0, 0.44), Vector3(0.94, 0.035, 0.065))
-	_add_focus_edge(Vector3(-0.44, 0.0, 0.0), Vector3(0.065, 0.035, 0.94))
-	_add_focus_edge(Vector3(0.44, 0.0, 0.0), Vector3(0.065, 0.035, 0.94))
+
+func _build_coordinate_labels() -> void:
 
 	for file in range(8):
 		var file_label := Label3D.new()
@@ -558,7 +633,7 @@ func _build_board() -> void:
 		file_label.modulate = Color("#a9bed0")
 		file_label.position = Vector3(3.5 - file, 0.04, -4.36)
 		file_label.rotation_degrees = Vector3(-90, 0, 180)
-		add_child(file_label)
+		surface_root.add_child(file_label)
 		coordinate_labels.append(file_label)
 		white_file_labels.append(file_label)
 		var black_file_label := Label3D.new()
@@ -568,7 +643,7 @@ func _build_board() -> void:
 		black_file_label.position = Vector3(3.5 - file, 0.04, 4.36)
 		black_file_label.rotation_degrees = Vector3(-90, 0, 0)
 		black_file_label.visible = false
-		add_child(black_file_label)
+		surface_root.add_child(black_file_label)
 		coordinate_labels.append(black_file_label)
 		black_file_labels.append(black_file_label)
 	for rank in range(8):
@@ -578,7 +653,7 @@ func _build_board() -> void:
 		rank_label.modulate = Color("#a9bed0")
 		rank_label.position = Vector3(4.36, 0.04, rank - 3.5)
 		rank_label.rotation_degrees = Vector3(-90, 0, 180)
-		add_child(rank_label)
+		surface_root.add_child(rank_label)
 		coordinate_labels.append(rank_label)
 
 
@@ -593,9 +668,76 @@ func _add_focus_edge(position: Vector3, size: Vector3) -> void:
 	keyboard_focus_node.add_child(edge)
 
 
-func _update_fog(visible: Array) -> void:
+func _update_fog(visible: Array, nodes: Dictionary) -> void:
+	for square in nodes:
+		nodes[square].visible = not visible.has(square)
+
+
+func _set_floor_presentation(dungeon_active: bool) -> void:
+	if surface_root == null or dungeon_root == null:
+		return
+	_set_surface_faint(dungeon_active)
 	for square in fog_nodes:
-		fog_nodes[square].visible = not visible.has(square)
+		fog_nodes[square].visible = not dungeon_active and not current_view.get("visible_squares", []).has(square)
+	for square in dungeon_fog_nodes:
+		dungeon_fog_nodes[square].visible = dungeon_active and not _dungeon_visible_squares().has(square)
+
+
+func _set_surface_faint(faint: bool) -> void:
+	var base := surface_root.get_node_or_null("BoardBase") as MeshInstance3D
+	if base != null:
+		base.material_override = surface_base_faint_material if faint else surface_base_material
+	for child in surface_root.get_children():
+		if child is StaticBody3D:
+			var tile: MeshInstance3D = child.get_child(0) as MeshInstance3D
+			if tile != null:
+				var square := int(child.get_meta("square", 0))
+				tile.material_override = _surface_tile_material(square, faint)
+	for piece in piece_nodes.values():
+		_set_piece_faint(piece, faint)
+	for label in coordinate_labels:
+		label.modulate.a = 0.22 if faint else 1.0
+
+
+func _surface_tile_material(square: int, faint: bool) -> Material:
+	if faint:
+		return surface_light_faint_material if (square % 8 + square / 8) % 2 == 0 else surface_dark_faint_material
+	return light_material if (square % 8 + square / 8) % 2 == 0 else dark_material
+
+
+func _set_piece_faint(piece: Node3D, faint: bool) -> void:
+	var code := str(piece.get_meta("code", ""))
+	var material: Material = white_piece_material if code.begins_with("w") else black_piece_material
+	if faint:
+		material = surface_white_piece_faint_material if code.begins_with("w") else surface_black_piece_faint_material
+	for child in piece.get_children():
+		if child is MeshInstance3D:
+			child.material_override = material
+
+
+func _active_piece_nodes() -> Dictionary:
+	return dungeon_piece_nodes if active_floor == "dungeon" else piece_nodes
+
+
+func _active_highlight_nodes() -> Dictionary:
+	return dungeon_highlight_nodes if active_floor == "dungeon" else highlight_nodes
+
+
+func _active_pieces() -> Dictionary:
+	var pieces := {}
+	for square in _active_piece_nodes():
+		pieces[int(square)] = str(_active_piece_nodes()[square].get_meta("code", ""))
+	return pieces
+
+
+func _active_piece_list() -> Array:
+	var dungeon: Dictionary = current_view.get("dungeon", {})
+	return dungeon.get("pieces", []) if active_floor == "dungeon" else current_view.get("pieces", [])
+
+
+func _dungeon_visible_squares() -> Array:
+	var dungeon: Dictionary = current_view.get("dungeon", {})
+	return dungeon.get("visible_squares", [])
 
 
 func _set_fog_motion(amount: float) -> void:
@@ -812,9 +954,21 @@ func _material(color: Color, roughness: float, metallic: float) -> StandardMater
 	return material
 
 
-func _square_position(square: int) -> Vector3:
+func _faint_material(source: StandardMaterial3D, alpha: float) -> StandardMaterial3D:
+	var material := source.duplicate() as StandardMaterial3D
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.albedo_color.a = alpha
+	material.emission_enabled = false
+	return material
+
+
+func _floor_local_square_position(square: int) -> Vector3:
 	return Vector3(3.5 - square % 8, 0.0, square / 8 - 3.5)
 
 
-func _piece_position(square: int) -> Vector3:
-	return _square_position(square) + Vector3(0, 0.13, 0)
+func _square_position(square: int, floor := "surface") -> Vector3:
+	return _floor_local_square_position(square) + Vector3(0, -1.45 if floor == "dungeon" else 0.0, 0)
+
+
+func _piece_position(square: int, _floor := "surface") -> Vector3:
+	return _floor_local_square_position(square) + Vector3(0, 0.13, 0)

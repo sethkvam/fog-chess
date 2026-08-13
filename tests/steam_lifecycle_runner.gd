@@ -133,7 +133,7 @@ func _test_protocol_bounds() -> void:
 	_check(ProtocolScript.validate(malformed_move).code == "payload", "out-of-board move payloads are rejected")
 	var nested_payload := ProtocolScript.action("ready", "match", 2, {"internal": {"board": []}}, "action-2")
 	_check(ProtocolScript.validate(nested_payload).code == "payload", "action-specific payload shape is bounded")
-	_check(AdapterScript.LOBBY_GAME_VALUE == "fog_chess" and AdapterScript.LOBBY_PROTOCOL_KEY == "version" and AdapterScript.LOBBY_PROTOCOL_VALUE == "1", "Steam lobby metadata advertises the game and protocol")
+	_check(AdapterScript.LOBBY_GAME_VALUE == "fog_chess" and AdapterScript.LOBBY_PROTOCOL_KEY == "version" and AdapterScript.LOBBY_PROTOCOL_VALUE == "2", "Steam lobby metadata advertises the game and protocol")
 
 
 func _test_adapter_request_tracking() -> void:

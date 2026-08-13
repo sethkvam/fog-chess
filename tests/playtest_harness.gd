@@ -25,6 +25,7 @@ func _ready() -> void:
 	_test_promotion_blocks_board_input()
 	_test_clock_refresh_preserves_selection()
 	_test_keyboard_focus_description()
+	await _test_pointer_input_routes_to_board()
 	await _test_return_to_menu()
 	_finish()
 
@@ -152,6 +153,34 @@ func _test_keyboard_focus_description() -> void:
 	main._select_piece(engine.square("e2"))
 	main.board_view._set_keyboard_focus(engine.square("e3"))
 	_check(main.hud.board_focus_live.text.contains("valid destination"), "keyboard focus announces highlighted legal destinations")
+
+
+func _test_pointer_input_routes_to_board() -> void:
+	main.session.start_hotseat({"base_ms": 10 * 60 * 1000})
+	main.hud.reveal_handoff()
+	main.selected_square = -1
+	main.candidates.clear()
+	main.board_view.clear_highlights()
+	await get_tree().physics_frame
+	var e2: int = engine.square("e2")
+	var screen_position: Vector2 = main.camera_controller.camera.unproject_position(main.board_view._square_position(e2) + Vector3(0, 0.2, 0))
+	_check(main.hud.game_ui.mouse_filter == Control.MOUSE_FILTER_IGNORE, "transparent full-viewport HUD background passes pointer input through to the board")
+	var press := _mouse_button(screen_position, true)
+	main.board_view._unhandled_input(press)
+	await get_tree().process_frame
+	_check(main.selected_square == e2 and not main.candidates.is_empty(), "viewport pointer press reaches the board and selects a movable surface piece")
+	var release := _mouse_button(screen_position, false)
+	main.board_view._unhandled_input(release)
+	await get_tree().process_frame
+
+
+func _mouse_button(position: Vector2, pressed: bool) -> InputEventMouseButton:
+	var event := InputEventMouseButton.new()
+	event.position = position
+	event.global_position = position
+	event.button_index = MOUSE_BUTTON_LEFT
+	event.pressed = pressed
+	return event
 
 
 func _test_return_to_menu() -> void:

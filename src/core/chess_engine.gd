@@ -214,7 +214,12 @@ func is_in_check(state: Dictionary, color: String) -> bool:
 		if state.board[index] == color + "K":
 			king_square = index
 			break
-	return true if king_square < 0 else is_square_attacked(state, king_square, opposite(color))
+	if king_square < 0:
+		# Variant layers may deliberately move a king to another board. Missing
+		# kings remain illegal unless the authoritative layer explicitly marks
+		# that color as sheltered off this board.
+		return not bool(state.get("sheltered_kings", {}).get(color, false))
+	return is_square_attacked(state, king_square, opposite(color))
 
 
 func is_square_attacked(state: Dictionary, target: int, by_color: String) -> bool:
@@ -306,7 +311,9 @@ func position_key(state: Dictionary) -> String:
 	# side to move has a fully legal capture; a pinned pawn does not qualify.
 	if state.en_passant >= 0 and not _has_legal_en_passant_capture(state):
 		fields[3] = "-"
-	return " ".join(fields.slice(0, 4))
+	var key := " ".join(fields.slice(0, 4))
+	var variant_key := str(state.get("variant_key", ""))
+	return key if variant_key.is_empty() else key + "|" + variant_key
 
 
 func _has_legal_en_passant_capture(state: Dictionary) -> bool:
@@ -342,6 +349,8 @@ func _empty_state(board: Array[String]) -> Dictionary:
 		"fullmove": 1,
 		"position_history": [],
 		"move_history": [],
+		"sheltered_kings": {"w": false, "b": false},
+		"variant_key": "",
 		"result": {"type": "active", "winner": "", "reason": ""}
 	}
 

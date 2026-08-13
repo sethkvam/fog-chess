@@ -208,7 +208,10 @@ func send_action(type: String, payload: Dictionary = {}) -> void:
 				_send_local_for(GUEST_ID, "ready")
 			_emit_hotseat_view()
 			return
-		var actor := controller.player_for_color(controller.board_state.turn) if type == "move" else local_player_id
+		var turn_actions := ["move", "descend", "dungeon_move", "ascend"]
+		var actor := controller.player_for_color(controller.board_state.turn) if type in turn_actions else local_player_id
+		if type == "deathmatch_strike":
+			actor = controller.player_for_color(controller.deathmatch_player_color())
 		_send_local_for(actor, type, payload)
 		_emit_hotseat_view()
 		return
@@ -260,7 +263,7 @@ func _server_action(packet_json: String) -> void:
 	var player_id: String = peer_to_player[transport_id]
 	var response: Dictionary = controller.handle_action(player_id, message)
 	if not response.ok:
-		_receive_notice.rpc_id(transport_id, "Move rejected" if message.type == "move" else "Request rejected")
+		_receive_notice.rpc_id(transport_id, "Move rejected" if message.type in ["move", "descend", "dungeon_move", "ascend"] else "Request rejected")
 	_broadcast_views()
 
 
@@ -319,6 +322,8 @@ func _emit_host_view() -> void:
 
 func _emit_hotseat_view() -> void:
 	var active_player := controller.player_for_color(controller.board_state.turn)
+	if not controller.deathmatch_player_color().is_empty():
+		active_player = controller.player_for_color(controller.deathmatch_player_color())
 	if controller.phase == "active" and not controller.draw_offer.is_empty():
 		active_player = GUEST_ID if controller.draw_offer == HOST_ID else HOST_ID
 	if controller.phase == "ended":

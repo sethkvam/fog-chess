@@ -1,8 +1,8 @@
 class_name MessageProtocol
 extends RefCounted
 
-const VERSION := 1
-const ACTION_TYPES := ["hello", "ready", "move", "offer_draw", "accept_draw", "decline_draw", "resign", "rematch"]
+const VERSION := 2
+const ACTION_TYPES := ["hello", "ready", "move", "descend", "dungeon_move", "ascend", "deathmatch_strike", "offer_draw", "accept_draw", "decline_draw", "resign", "rematch"]
 const MAX_PACKET_BYTES := 4096
 const MAX_IDENTIFIER_BYTES := 128
 const MAX_SEQUENCE := 2147483647
@@ -111,8 +111,25 @@ static func _validate_payload(type: String, payload: Dictionary) -> bool:
 			if payload.has("promotion"):
 				return payload.promotion is String and payload.promotion in ["Q", "R", "B", "N"]
 			return true
+		"descend":
+			return payload.size() == 1 and payload.has("from") and _is_square(payload.from)
+		"dungeon_move":
+			if payload.size() < 2 or payload.size() > 3 or not payload.has("from") or not payload.has("to"):
+				return false
+			for key in payload:
+				if not key is String or key not in ["from", "to", "promotion"]:
+					return false
+			if not _is_square(payload.from) or not _is_square(payload.to):
+				return false
+			return not payload.has("promotion") or (payload.promotion is String and payload.promotion in ["Q", "R", "B", "N"])
+		"ascend":
+			return payload.size() == 1 and payload.has("to") and _is_square(payload.to)
 		_:
 			return payload.is_empty()
+
+
+static func _is_square(value: Variant) -> bool:
+	return _is_integer_number(value) and int(value) >= 0 and int(value) <= 63
 
 
 static func _is_integer_number(value: Variant) -> bool:

@@ -44,6 +44,10 @@ trap cleanup EXIT INT TERM
 cases=(
 	"menu:1280:800:1.0"
 	"selected:1280:800:1.0"
+	"dungeon:1280:800:1.0"
+	"deathmatch:1280:800:1.0"
+	"dungeon_compact:960:600:1.0"
+	"deathmatch_scale_200:1280:800:2.0"
 	"handoff:1280:800:1.0"
 	"draw_offer:1280:800:1.0"
 	"promotion:1280:800:1.0"

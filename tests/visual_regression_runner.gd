@@ -75,7 +75,7 @@ func _parse_options() -> Dictionary:
 
 
 func _known_cases() -> Array[String]:
-	return ["menu", "selected", "handoff", "draw_offer", "promotion", "settings", "compact", "wide_black", "reduced_motion", "ui_scale_150", "ui_scale_200", "how_to_play_scale_200"]
+	return ["menu", "selected", "handoff", "draw_offer", "promotion", "settings", "compact", "wide_black", "reduced_motion", "ui_scale_150", "ui_scale_200", "how_to_play_scale_200", "dungeon", "dungeon_compact", "deathmatch", "deathmatch_scale_200"]
 
 
 func _configure_case(main, case_name: String) -> void:
@@ -104,6 +104,25 @@ func _configure_case(main, case_name: String) -> void:
 			main._attempt_destination(engine.square("a8"))
 		"settings":
 			main.hud.settings_panel.visible = true
+		"dungeon", "dungeon_compact":
+			main.session.send_action("descend", {"from": engine.square("e2")})
+			main.hud.reveal_handoff()
+			main.session.send_action("descend", {"from": engine.square("e7")})
+			main.session.send_action("dungeon_move", {"from": engine.square("e7"), "to": engine.square("e5"), "promotion": "Q"})
+			main.hud.reveal_handoff()
+		"deathmatch", "deathmatch_scale_200":
+			main.session.controller.board_state = engine.from_fen("4k3/8/8/4r3/8/8/8/K7 w - - 0 1")
+			main.session.controller.dungeon_state = main.session.controller.dungeon_rules.new_state()
+			main.session.controller.dungeon_state.open = true
+			main.session.controller.dungeon_state.board[engine.square("e5")] = "wQ"
+			main.session.controller.dungeon_state.board[engine.square("a8")] = "bP"
+			main.session.controller._sync_variant_key()
+			main.session._emit_hotseat_view()
+			main.session.send_action("ascend", {"to": engine.square("e5")})
+			# Freeze both authority time and the client-side marker tween so this
+			# golden state stays bit-stable across renderer startup speeds.
+			main.session.process_mode = Node.PROCESS_MODE_DISABLED
+			main.hud.process_mode = Node.PROCESS_MODE_DISABLED
 		"wide_black":
 			main.session.send_action("move", {"from": engine.square("e2"), "to": engine.square("e4"), "promotion": "Q"})
 			main.hud.reveal_handoff()
@@ -128,6 +147,13 @@ func _check_semantics(main, case_name: String) -> void:
 			_check(main.hud.promotion_screen.visible, "promotion case shows its blocking chooser")
 		"settings":
 			_check(main.hud.settings_panel.visible, "settings case shows persisted preference controls")
+		"dungeon", "dungeon_compact":
+			_check(str(main.presented_view.get("dungeon", {}).get("active_floor", "")) == "dungeon", "dungeon case presents the lower floor")
+			_check(main.board_view.active_floor == "dungeon" and main.board_view.dungeon_root.visible, "dungeon case renders and activates the aligned lower board")
+			_check(main.board_view.dungeon_piece_nodes.has(EngineScript.new().square("e2")), "dungeon case renders only the filtered friendly pawn below")
+		"deathmatch", "deathmatch_scale_200":
+			_check(main.hud.is_deathmatch_visible(), "deathmatch case shows the blocking timing duel")
+			_check(main.hud.deathmatch_strike_button.visible and not main.hud.deathmatch_strike_button.disabled, "deathmatch attacker can submit the first strike")
 		"wide_black":
 			_check(str(main.presented_view.get("color", "")) == "b", "wide case presents Black's filtered view")
 			var engine = EngineScript.new()
@@ -148,6 +174,10 @@ func _check_semantics(main, case_name: String) -> void:
 		var panel_rect: Rect2 = main.hud.how_to_play_panel.get_global_rect()
 		var viewport_size: Vector2 = root.get_visible_rect().size
 		_check(panel_rect.position.x >= 0.0 and panel_rect.position.y >= 0.0 and panel_rect.end.x <= viewport_size.x and panel_rect.end.y <= viewport_size.y, "200%% explanation stays inside viewport: panel=%s viewport=%s" % [panel_rect, viewport_size])
+	if case_name == "deathmatch_scale_200":
+		var deathmatch_rect: Rect2 = main.hud.deathmatch_panel.get_global_rect()
+		var deathmatch_viewport: Vector2 = root.get_visible_rect().size
+		_check(deathmatch_rect.position.x >= 0.0 and deathmatch_rect.position.y >= 0.0 and deathmatch_rect.end.x <= deathmatch_viewport.x and deathmatch_rect.end.y <= deathmatch_viewport.y, "200%% deathmatch stays inside viewport: panel=%s viewport=%s" % [deathmatch_rect, deathmatch_viewport])
 	_check(not main.presented_view.is_empty(), "%s case has a filtered presentation view" % case_name)
 
 

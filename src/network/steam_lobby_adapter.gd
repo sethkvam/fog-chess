@@ -8,7 +8,7 @@ signal join_requested(lobby_id: int)
 const LOBBY_GAME_KEY := "game"
 const LOBBY_GAME_VALUE := "fog_chess"
 const LOBBY_PROTOCOL_KEY := "version"
-const LOBBY_PROTOCOL_VALUE := "1"
+const LOBBY_PROTOCOL_VALUE := "2"
 
 var steam: Object
 var lobby_id := 0

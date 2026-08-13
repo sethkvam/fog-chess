@@ -2,10 +2,21 @@
 set -euo pipefail
 
 source "$(cd "$(dirname "$0")" && pwd)/godot_env.sh"
-"$GODOT_BIN" --headless --log-file /private/tmp/fog-chess-tests.log \
-	--path "$PROJECT_DIR" --script res://tests/test_runner.gd
-if rg -q "SCRIPT ERROR|Parse Error|Compile Error" /private/tmp/fog-chess-tests.log; then
-	rg "SCRIPT ERROR|Parse Error|Compile Error" /private/tmp/fog-chess-tests.log
-	exit 1
-fi
-rg -q "^PASS: [0-9]+ assertions$" /private/tmp/fog-chess-tests.log
+
+runners=(
+	"test_runner:PASS: [0-9]+ assertions"
+	"dungeon_rules_runner:DUNGEON_RULES_PASS: [0-9]+ assertions"
+	"deathmatch_rules_runner:DEATHMATCH_RULES_PASS: [0-9]+ assertions"
+)
+
+for runner_spec in "${runners[@]}"; do
+	IFS=: read -r runner pass_marker <<<"$runner_spec"
+	log_path="/private/tmp/fog-chess-${runner}.log"
+	"$GODOT_BIN" --headless --log-file "$log_path" \
+		--path "$PROJECT_DIR" --script "res://tests/${runner}.gd"
+	if rg -q "SCRIPT ERROR|Parse Error|Compile Error" "$log_path"; then
+		rg "SCRIPT ERROR|Parse Error|Compile Error" "$log_path"
+		exit 1
+	fi
+	rg -q "^${pass_marker}$" "$log_path"
+done

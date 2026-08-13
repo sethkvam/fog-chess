@@ -26,6 +26,8 @@ var presented_view: Dictionary = {}
 var pending_handoff_view: Dictionary = {}
 var settings_path_override := ""
 var suppress_first_match_explanation := false
+var preferred_floors := {"w": "surface", "b": "surface"}
+var observed_dungeon_counts := {"w": 0, "b": 0}
 
 
 func _ready() -> void:
@@ -129,6 +131,10 @@ func _connect_hud() -> void:
 	hud.promotion_cancelled.connect(_on_promotion_cancelled)
 	hud.leave_requested.connect(_return_to_menu)
 	hud.handoff_revealed.connect(_on_handoff_revealed)
+	hud.descend_requested.connect(_on_descend_requested)
+	hud.floor_toggle_requested.connect(_on_floor_toggle_requested)
+	hud.ascend_requested.connect(_on_ascend_requested)
+	hud.deathmatch_strike_requested.connect(func(): session.send_action("deathmatch_strike"))
 	hud.reduced_motion_changed.connect(func(enabled: bool):
 		reduced_motion = enabled
 		camera_controller.reduced_motion = enabled
@@ -155,6 +161,8 @@ func _reset_presentation_to_menu() -> void:
 	last_view_color = ""
 	presented_view = {}
 	pending_handoff_view = {}
+	preferred_floors = {"w": "surface", "b": "surface"}
+	observed_dungeon_counts = {"w": 0, "b": 0}
 	board_view.cancel_drag()
 	board_view.clear_highlights()
 	board_view.clear_keyboard_focus()
@@ -278,7 +286,19 @@ func _on_handoff_revealed() -> void:
 
 
 func _apply_presented_view(view: Dictionary) -> void:
-	var next_color := str(view.get("color", ""))
+	view = view.duplicate(true)
+	var next_color := str(view.get("color", "w"))
+	var dungeon: Dictionary = view.get("dungeon", {})
+	var own_count := int(dungeon.get("own_count", 0))
+	if own_count > int(observed_dungeon_counts.get(next_color, 0)):
+		preferred_floors[next_color] = "dungeon"
+	observed_dungeon_counts[next_color] = own_count
+	if not bool(dungeon.get("open", false)):
+		preferred_floors[next_color] = "surface"
+	elif str(preferred_floors.get(next_color, "")) not in ["surface", "dungeon"]:
+		preferred_floors[next_color] = str(dungeon.get("active_floor", "surface"))
+	dungeon.active_floor = str(preferred_floors[next_color])
+	view.dungeon = dungeon
 	if next_color != last_view_color:
 		camera_controller.orient_for_color(next_color)
 		board_view.orient_coordinates(next_color)
@@ -298,6 +318,7 @@ func _apply_presented_view(view: Dictionary) -> void:
 		last_board_signature = board_signature
 	hud.update_view(view)
 	presented_view = view.duplicate(true)
+	_refresh_dungeon_action_availability()
 	last_view_color = next_color
 
 
@@ -340,8 +361,9 @@ func _on_board_keyboard_focus_changed(square: int) -> void:
 	var view: Dictionary = presented_view
 	var square_name := str(ChessEngineScript.new().square_name(square)).to_upper()
 	var piece_code := _piece_at(view, square)
+	var active_visible: Array = view.get("dungeon", {}).get("visible_squares", []) if _active_floor() == "dungeon" else view.get("visible_squares", [])
 	var description := "%s, fogged square" % square_name
-	if view.get("visible_squares", []).has(square):
+	if active_visible.has(square):
 		description = "%s, empty square" % square_name
 	if not piece_code.is_empty():
 		var color_name := "White" if piece_code[0] == "w" else "Black"
@@ -370,6 +392,7 @@ func _select_piece(square: int) -> void:
 	selected_square = square
 	candidates = filtered.presentation_candidates(view, square)
 	board_view.set_highlights(selected_square, candidates)
+	_refresh_dungeon_action_availability()
 
 
 func _attempt_destination(square: int) -> bool:
@@ -384,15 +407,25 @@ func _attempt_destination(square: int) -> bool:
 	if not candidates.has(square) and not pawn_diagonal_attempt:
 		return false
 	if selected_code.ends_with("P") and square / 8 in [0, 7]:
-		pending_promotion = {"from": selected_square, "to": square}
+		pending_promotion = {
+			"from": selected_square,
+			"to": square,
+			"action": "dungeon_move" if _active_floor() == "dungeon" else "move"
+		}
 		hud.request_promotion()
 		return true
-	_submit_move(selected_square, square, "Q")
+	if _active_floor() == "dungeon":
+		_submit_action("dungeon_move", {"from": selected_square, "to": square, "promotion": "Q"})
+	else:
+		_submit_move(selected_square, square, "Q")
 	return true
 
 
 func _on_promotion_chosen(piece: String) -> void:
-	_submit_move(int(pending_promotion.from), int(pending_promotion.to), piece)
+	if str(pending_promotion.get("action", "move")) == "dungeon_move":
+		_submit_action("dungeon_move", {"from": int(pending_promotion.from), "to": int(pending_promotion.to), "promotion": piece})
+	else:
+		_submit_move(int(pending_promotion.from), int(pending_promotion.to), piece)
 	pending_promotion = {"from": -1, "to": -1}
 
 
@@ -404,15 +437,68 @@ func _on_promotion_cancelled() -> void:
 
 
 func _submit_move(from_square: int, to_square: int, promotion: String) -> void:
+	_submit_action("move", {"from": from_square, "to": to_square, "promotion": promotion})
+
+
+func _submit_action(type: String, payload: Dictionary) -> void:
 	move_pending = true
-	session.send_action("move", {"from": from_square, "to": to_square, "promotion": promotion})
+	session.send_action(type, payload)
 
 
 func _piece_at(view: Dictionary, square: int) -> String:
-	for piece in view.get("pieces", []):
+	var visible_pieces: Array = view.get("dungeon", {}).get("pieces", []) if str(view.get("dungeon", {}).get("active_floor", "surface")) == "dungeon" else view.get("pieces", [])
+	for piece in visible_pieces:
 		if int(piece.square) == square:
 			return str(piece.code)
 	return ""
+
+
+func _active_floor() -> String:
+	return str(presented_view.get("dungeon", {}).get("active_floor", "surface"))
+
+
+func _on_descend_requested() -> void:
+	if not _can_interact() or move_pending or _active_floor() != "surface" or selected_square < 0:
+		return
+	var code := _piece_at(presented_view, selected_square)
+	if code.is_empty() or code[0] != str(presented_view.get("color", "")):
+		return
+	_submit_action("descend", {"from": selected_square})
+
+
+func _on_ascend_requested() -> void:
+	if not _can_interact() or move_pending or _active_floor() != "dungeon" or selected_square < 0:
+		return
+	if not presented_view.get("dungeon", {}).get("can_ascend_squares", []).has(selected_square):
+		return
+	_submit_action("ascend", {"to": selected_square})
+
+
+func _on_floor_toggle_requested() -> void:
+	if presented_view.is_empty() or not bool(presented_view.get("dungeon", {}).get("open", false)):
+		return
+	var color := str(presented_view.get("color", "w"))
+	preferred_floors[color] = "surface" if _active_floor() == "dungeon" else "dungeon"
+	selected_square = -1
+	candidates.clear()
+	board_view.cancel_drag()
+	board_view.clear_highlights()
+	var switched := presented_view.duplicate(true)
+	switched.dungeon.active_floor = str(preferred_floors[color])
+	presented_view = switched
+	board_view.set_view(switched, reduced_motion)
+	hud.update_view(switched)
+	_refresh_dungeon_action_availability()
+
+
+func _refresh_dungeon_action_availability() -> void:
+	if hud == null:
+		return
+	var selected_code := _piece_at(presented_view, selected_square) if selected_square >= 0 else ""
+	var own_selected := not selected_code.is_empty() and selected_code[0] == str(presented_view.get("color", ""))
+	hud.set_descend_selection_available(_active_floor() == "surface" and own_selected)
+	if hud.has_method("set_ascend_selection_available"):
+		hud.set_ascend_selection_available(_active_floor() == "dungeon" and presented_view.get("dungeon", {}).get("can_ascend_squares", []).has(selected_square))
 
 
 func _on_notice(message: String) -> void:
@@ -431,5 +517,5 @@ func _on_lobby_changed(label: String) -> void:
 func _view_signature(view: Dictionary) -> String:
 	return JSON.stringify([
 		view.get("phase", ""), view.get("color", ""), view.get("turn", ""),
-		view.get("visible_squares", []), view.get("pieces", []), view.get("result", {})
+		view.get("visible_squares", []), view.get("pieces", []), view.get("dungeon", {}), view.get("result", {})
 	])
