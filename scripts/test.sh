@@ -7,6 +7,7 @@ runners=(
 	"test_runner:PASS: [0-9]+ assertions"
 	"dungeon_rules_runner:DUNGEON_RULES_PASS: [0-9]+ assertions"
 	"deathmatch_rules_runner:DEATHMATCH_RULES_PASS: [0-9]+ assertions"
+	"duck_break_rules_runner:DUCK_BREAK_RULES_PASS: [0-9]+ assertions"
 )
 
 for runner_spec in "${runners[@]}"; do

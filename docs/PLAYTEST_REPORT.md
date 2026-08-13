@@ -52,6 +52,16 @@ Current automated results after the dungeon integration are 2,796 integrated ass
 
 The unsigned macOS export preflight correctly stopped because Godot 4.7.1 export templates are not installed. No packaged app, Steam extension run, signing, notarization, physical-controller, VoiceOver, 100/125/200% OS-scale, impaired-network, or 60-minute rendered soak certification is claimed. Those exact gates, evidence requirements, stop/go rules, and recovery steps are in [`docs/RELEASE_READINESS.md`](RELEASE_READINESS.md).
 
+## August 12 Steam spectator follow-up
+
+Steam protocol v3 now supports an authenticated read-only spectator role. A private lobby allows one host, one opponent, and up to eight spectators. The first automatic friend join owns the guest player slot; later automatic joins spectate, while the advanced lobby-ID flow can request spectator mode explicitly. Spectator identities are durable across reconnects and cannot switch into a player role.
+
+The host constructs the spectator snapshot as two independent `view_for(...)` results. The spectator UI renders White's and Black's fog-filtered projections side by side with opposing orientations and independent surface/dungeon toggles. It contains no player controls, and spectator peers are excluded from ready state, clocks, sequences, disconnect adjudication, and authoritative action dispatch.
+
+Local coverage now includes exact dual-projection disclosure equality, hidden surface/dungeon/history isolation, role negotiation, reconnect and eight-spectator bounds, side-by-side responsive UI, main-scene lifecycle, teardown, and a reviewed renderer baseline. Real Steam invitation routing, authenticated identities, multi-account reconnect, and the packaged GodotSteam extension path still require the three-account Gate A matrix in [`docs/RELEASE_READINESS.md`](RELEASE_READINESS.md).
+
+The final local gate passed 2,853 integrated assertions, 94 Steam lifecycle/protocol assertions, 81 teardown assertions, 36 focused spectator-UI assertions, the three-process ENet reconnect/security exchange, and all other canonical suites. The 19-case macOS renderer comparison passed, including the spectator surface. The deterministic soak completed 24 games and 2,872 moves in 21.072 seconds (136.3 moves/s) with 0.00 MiB retained growth and object growth 0.
+
 ## Functional coverage
 
 - Integrated assertions cover orthodox move legality, five canonical perft positions, check/checkmate/stalemate, castling, en passant, all promotions, repetition identity, fifty-move and variant timeout adjudication, dungeon turn economy and filtering, occupied-ascent deathmatch integration, fog geometry, hidden-state filtering, replay/order checks, exact clocks, disconnect grace/races, draw/resign/rematch actions, FEN round trips, and eight deterministic game walks; focused dungeon and deathmatch suites exercise their pure seams separately.
@@ -81,7 +91,7 @@ Strengths:
 
 Remaining risks and recommended improvements, in priority order:
 
-1. Run the packaged Steam path with two real accounts and compatible 4.7.1 extensions/templates. The identity and lifecycle implementation is locally seam-tested, but real callback ordering, overlay invitations, metadata propagation, and account mismatch remain uncertified.
+1. Run the packaged Steam path with three real accounts and compatible 4.7.1 extensions/templates. The player/spectator identity and lifecycle implementation is locally seam-tested, but real callback ordering, overlay invitations, metadata propagation, role persistence, and account mismatch remain uncertified.
 2. Exercise the mappings with physical keyboard/gamepad hardware and verify the filtered live regions/focus order with macOS VoiceOver. Automated contracts cannot certify those device integrations.
 3. Install official 4.7.1 export templates, build the unsigned artifact, then complete signing, notarization, clean-account smoke, and Steam dependency validation.
 4. Execute the real 100/125/150/200% OS scale matrix, isolated impairment profiles, and 60-minute rendered hot-seat/two-process performance runs.
@@ -93,4 +103,4 @@ Fresh captures are stored in [`docs/playtest/2026-08-10`](playtest/2026-08-10/RE
 
 The accessibility implementation follows Godot's stable [`Control` accessibility properties](https://docs.godotengine.org/en/stable/classes/class_control.html) and uses dedicated gameplay actions, consistent with Godot's [keyboard/controller navigation guidance](https://docs.godotengine.org/en/latest/tutorials/ui/gui_navigation.html).
 
-Not verified in this environment: GodotSteam binaries, Steam overlay/invites, real two-account identity behavior, packaged exports/signing/notarization, screen-reader output, a physical gamepad, the full OS-scale matrix, sustained network impairment, or long-session rendered/network performance. The recurring macOS headless certificate warning did not occur in GUI captures and did not affect any pass result.
+Not verified in this environment: GodotSteam binaries, Steam overlay/invites, real three-account player/spectator identity behavior, packaged exports/signing/notarization, screen-reader output, a physical gamepad, the full OS-scale matrix, sustained network impairment, or long-session rendered/network performance. The recurring macOS headless certificate warning did not occur in GUI captures and did not affect any pass result.

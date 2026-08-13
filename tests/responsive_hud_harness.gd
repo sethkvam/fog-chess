@@ -19,9 +19,11 @@ func _ready() -> void:
 	await get_tree().process_frame
 	for viewport_size in [Vector2(960, 600), Vector2(1280, 800), Vector2(1600, 900)]:
 		await _test_layout(viewport_size)
+	hud.set_duck_break_available(false)
 	await _test_leave_confirmation()
 	await _test_accessibility_contract()
 	await _test_how_to_play_and_lobby_state()
+	await _test_duck_break_hud_contract()
 	await _test_escape_releases_hud_focus()
 	await _test_menu_focus_and_overlay_cleanup()
 	_finish()
@@ -29,6 +31,7 @@ func _ready() -> void:
 
 func _test_layout(viewport_size: Vector2) -> void:
 	hud._apply_responsive_layout(viewport_size)
+	hud.set_duck_break_available(true)
 	await get_tree().process_frame
 	await get_tree().process_frame
 	hud._apply_responsive_layout(viewport_size)
@@ -38,9 +41,11 @@ func _test_layout(viewport_size: Vector2) -> void:
 	_check(viewport_rect.encloses(hud.actions_panel.get_rect()), "%s actions %s stay in the viewport" % [viewport_size, hud.actions_panel.get_rect()])
 	_check(not hud.right_panel.get_rect().intersects(hud.actions_panel.get_rect()), "%s right rail does not overlap actions" % viewport_size)
 	var action_rect := hud.actions_panel.get_global_rect()
+	_check(action_rect.encloses(hud.actions_scroll.get_global_rect()), "%s action scroll surface stays inside its panel" % viewport_size)
 	for child in hud.actions_flow.get_children():
 		if child is Button and child.visible:
-			_check(action_rect.encloses(child.get_global_rect()), "%s contains visible action '%s'" % [viewport_size, child.text])
+			_check(hud.actions_flow.get_global_rect().encloses(child.get_global_rect()), "%s action strip contains '%s'" % [viewport_size, child.text])
+	_check(action_rect.encloses(hud.duck_break_button.get_global_rect()), "%s keeps the waiting-game action immediately visible" % viewport_size)
 	hud.show_menu()
 	await get_tree().process_frame
 	_check(viewport_rect.encloses(hud.menu_panel.get_rect()), "%s menu stays in the viewport" % viewport_size)
@@ -90,6 +95,7 @@ func _test_accessibility_contract() -> void:
 	_check(hud.board_focus_live.accessibility_live == 1, "board focus uses a polite live region")
 	hud.set_board_focus_description("White knight on f3. Valid destinations: d4, e5, g5, h4.")
 	_check(hud.board_focus_live.text.begins_with("White knight on f3"), "board focus description updates the live region")
+	_check(hud.duck_break_button.accessibility_name.contains("Duck Break"), "waiting-game action has a descriptive accessible name")
 
 
 func _test_how_to_play_and_lobby_state() -> void:
@@ -118,6 +124,18 @@ func _test_how_to_play_and_lobby_state() -> void:
 	hud.update_view(draw_view)
 	_check(hud.draw_offer_banner.visible and hud.draw_offer_banner.text.contains("offered a draw"), "pending draw intent remains visible outside the response buttons")
 	_check(hud.accept_draw_button.visible and hud.decline_draw_button.visible, "persistent draw banner accompanies both response actions")
+
+
+func _test_duck_break_hud_contract() -> void:
+	hud.enter_game()
+	hud.update_view(_active_view())
+	hud.set_duck_break_available(true)
+	_check(hud.duck_break_button.visible, "HUD can expose the optional waiting-game action")
+	hud.duck_break.open()
+	await get_tree().process_frame
+	_check(hud.is_duck_break_visible() and hud.has_blocking_dialog(), "Duck Break opens as a blocking play surface")
+	hud.set_duck_break_available(false)
+	_check(not hud.duck_break_button.visible and not hud.is_duck_break_visible(), "losing waiting eligibility synchronously closes Duck Break")
 
 
 func _test_escape_releases_hud_focus() -> void:

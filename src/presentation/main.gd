@@ -3,6 +3,7 @@ extends Node
 var BoardViewScript = preload("res://src/presentation/board_view.gd")
 var CameraControllerScript = preload("res://src/presentation/camera_controller.gd")
 var HudScript = preload("res://src/ui/game_hud.gd")
+var SpectatorDualViewScript = preload("res://src/ui/spectator_dual_view.gd")
 var NetworkSessionScript = preload("res://src/network/network_session.gd")
 var FilteredViewScript = preload("res://src/core/filtered_view.gd")
 var ChessEngineScript = preload("res://src/core/chess_engine.gd")
@@ -11,6 +12,7 @@ var AudioScript = preload("res://src/presentation/audio_manager.gd")
 var board_view
 var camera_controller
 var hud
+var spectator_view
 var session
 var filtered
 var selected_square := -1
@@ -28,6 +30,8 @@ var settings_path_override := ""
 var suppress_first_match_explanation := false
 var preferred_floors := {"w": "surface", "b": "surface"}
 var observed_dungeon_counts := {"w": 0, "b": 0}
+
+const DUCK_BREAK_REMOTE_MODES := ["enet_host", "enet_client", "steam_host", "steam_client"]
 
 
 func _ready() -> void:
@@ -55,6 +59,10 @@ func _ready() -> void:
 	hud = HudScript.new()
 	add_child(hud)
 	hud.build(settings_path_override, suppress_first_match_explanation)
+	spectator_view = SpectatorDualViewScript.new()
+	add_child(spectator_view)
+	spectator_view.build()
+	spectator_view.leave_requested.connect(_return_to_menu)
 	_connect_hud()
 	reduced_motion = hud.reduced_motion
 	camera_controller.reduced_motion = reduced_motion
@@ -124,6 +132,14 @@ func _connect_hud() -> void:
 		else:
 			hud.show_notice(response.error)
 	)
+	hud.spectate_steam.connect(func(lobby_id: int):
+		last_view_color = ""
+		var response: Dictionary = session.join_steam_lobby(lobby_id, "spectator")
+		if response.ok:
+			hud.enter_game()
+		else:
+			hud.show_notice(response.error)
+	)
 	hud.invite_friend.connect(session.invite_friend)
 	hud.ready_pressed.connect(session.ready)
 	hud.action_pressed.connect(func(type: String): session.send_action(type))
@@ -163,6 +179,8 @@ func _reset_presentation_to_menu() -> void:
 	pending_handoff_view = {}
 	preferred_floors = {"w": "surface", "b": "surface"}
 	observed_dungeon_counts = {"w": 0, "b": 0}
+	if spectator_view != null:
+		spectator_view.reset()
 	board_view.cancel_drag()
 	board_view.clear_highlights()
 	board_view.clear_keyboard_focus()
@@ -170,6 +188,8 @@ func _reset_presentation_to_menu() -> void:
 	board_view.orient_coordinates("w")
 	_show_preview()
 	hud.set_board_focus_description("")
+	hud.set_duck_break_available(false)
+	hud.reset_duck_break()
 	hud.show_menu()
 
 
@@ -241,10 +261,32 @@ func _launch_local_port(args: PackedStringArray) -> int:
 func _on_view_updated(view: Dictionary) -> void:
 	if view.is_empty():
 		return
+	if str(view.get("role", "")) == "spectator":
+		_apply_spectator_view(view)
+		return
+	if spectator_view != null:
+		spectator_view.hide_spectator()
+	hud.set_spectator_mode(false)
 	if session.mode == "hotseat" and _hotseat_view_requires_handoff(view):
 		queue_hotseat_view(view)
 		return
 	_apply_presented_view(view)
+
+
+func _apply_spectator_view(view: Dictionary) -> void:
+	selected_square = -1
+	candidates.clear()
+	move_pending = false
+	pending_promotion = {"from": -1, "to": -1}
+	presented_view = {}
+	pending_handoff_view = {}
+	board_view.cancel_drag()
+	board_view.clear_highlights()
+	board_view.clear_keyboard_focus()
+	hud.set_duck_break_available(false)
+	hud.set_board_focus_description("")
+	hud.set_spectator_mode(true)
+	spectator_view.update_snapshot(view)
 
 
 func _hotseat_view_requires_handoff(view: Dictionary) -> bool:
@@ -269,6 +311,7 @@ func queue_hotseat_view(view: Dictionary) -> void:
 	board_view.clear_highlights()
 	board_view.clear_keyboard_focus()
 	hud.set_board_focus_description("")
+	hud.set_duck_break_available(false)
 	if not was_concealed:
 		hud.show_handoff(str(view.get("color", "w")))
 		if hud.handoff_cues_enabled():
@@ -287,6 +330,10 @@ func _on_handoff_revealed() -> void:
 
 func _apply_presented_view(view: Dictionary) -> void:
 	view = view.duplicate(true)
+	var previous_match_id := str(presented_view.get("match_id", ""))
+	var next_match_id := str(view.get("match_id", ""))
+	if not next_match_id.is_empty() and next_match_id != previous_match_id:
+		hud.reset_duck_break()
 	var next_color := str(view.get("color", "w"))
 	var dungeon: Dictionary = view.get("dungeon", {})
 	var own_count := int(dungeon.get("own_count", 0))
@@ -319,6 +366,7 @@ func _apply_presented_view(view: Dictionary) -> void:
 	hud.update_view(view)
 	presented_view = view.duplicate(true)
 	_refresh_dungeon_action_availability()
+	_refresh_duck_break_availability()
 	last_view_color = next_color
 
 
@@ -499,6 +547,20 @@ func _refresh_dungeon_action_availability() -> void:
 	hud.set_descend_selection_available(_active_floor() == "surface" and own_selected)
 	if hud.has_method("set_ascend_selection_available"):
 		hud.set_ascend_selection_available(_active_floor() == "dungeon" and presented_view.get("dungeon", {}).get("can_ascend_squares", []).has(selected_square))
+
+
+func _refresh_duck_break_availability() -> void:
+	if hud == null:
+		return
+	var deathmatch = presented_view.get("deathmatch", {})
+	var deathmatch_active := deathmatch is Dictionary and bool(deathmatch.get("active", false))
+	var available: bool = (
+		session.mode in DUCK_BREAK_REMOTE_MODES
+		and presented_view.get("phase", "") == "active"
+		and presented_view.get("turn", "") != presented_view.get("color", "")
+		and not deathmatch_active
+	)
+	hud.set_duck_break_available(available)
 
 
 func _on_notice(message: String) -> void:

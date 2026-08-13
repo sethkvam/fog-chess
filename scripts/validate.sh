@@ -14,6 +14,8 @@ SUITES=(
 	test_keyboard_navigation.sh
 	test_playtest.sh
 	test_responsive_hud.sh
+	test_duck_break_ui.sh
+	test_spectator_ui.sh
 	test_session_teardown.sh
 	test_settings.sh
 	test_steam_lifecycle.sh

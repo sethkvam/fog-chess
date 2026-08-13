@@ -75,7 +75,7 @@ func _parse_options() -> Dictionary:
 
 
 func _known_cases() -> Array[String]:
-	return ["menu", "selected", "handoff", "draw_offer", "promotion", "settings", "compact", "wide_black", "reduced_motion", "ui_scale_150", "ui_scale_200", "how_to_play_scale_200", "dungeon", "dungeon_compact", "deathmatch", "deathmatch_scale_200"]
+	return ["menu", "selected", "handoff", "draw_offer", "promotion", "settings", "compact", "wide_black", "reduced_motion", "ui_scale_150", "ui_scale_200", "how_to_play_scale_200", "dungeon", "dungeon_compact", "deathmatch", "deathmatch_scale_200", "duck_break", "duck_break_compact", "spectator"]
 
 
 func _configure_case(main, case_name: String) -> void:
@@ -123,6 +123,19 @@ func _configure_case(main, case_name: String) -> void:
 			# golden state stays bit-stable across renderer startup speeds.
 			main.session.process_mode = Node.PROCESS_MODE_DISABLED
 			main.hud.process_mode = Node.PROCESS_MODE_DISABLED
+		"duck_break", "duck_break_compact":
+			main.session.mode = "enet_host"
+			var waiting_view: Dictionary = main.presented_view.duplicate(true)
+			waiting_view.turn = "b"
+			main._apply_presented_view(waiting_view)
+			main.hud.duck_break.open()
+			for _step in range(5):
+				main.hud.duck_break._process(0.25)
+			main.hud.duck_break.set_process(false)
+		"spectator":
+			var spectator_snapshot: Dictionary = main.session.controller.spectator_view()
+			spectator_snapshot.spectator_count = 3
+			main._on_view_updated(spectator_snapshot)
 		"wide_black":
 			main.session.send_action("move", {"from": engine.square("e2"), "to": engine.square("e4"), "promotion": "Q"})
 			main.hud.reveal_handoff()
@@ -154,6 +167,16 @@ func _check_semantics(main, case_name: String) -> void:
 		"deathmatch", "deathmatch_scale_200":
 			_check(main.hud.is_deathmatch_visible(), "deathmatch case shows the blocking timing duel")
 			_check(main.hud.deathmatch_strike_button.visible and not main.hud.deathmatch_strike_button.disabled, "deathmatch attacker can submit the first strike")
+		"duck_break", "duck_break_compact":
+			_check(main.hud.is_duck_break_visible(), "Duck Break case shows the waiting-only shooting surface")
+			_check(main.hud.duck_break.snapshot().summary.target_count > 0, "Duck Break case renders at least one deterministic target")
+			var duck_rect: Rect2 = main.hud.duck_break.get_global_rect()
+			var duck_viewport: Vector2 = root.get_visible_rect().size
+			_check(duck_rect.position.x >= 0.0 and duck_rect.position.y >= 0.0 and duck_rect.end.x <= duck_viewport.x and duck_rect.end.y <= duck_viewport.y, "Duck Break stays inside viewport: panel=%s viewport=%s" % [duck_rect, duck_viewport])
+		"spectator":
+			_check(main.spectator_view.is_visible(), "spectator case shows its opaque dual-perspective surface")
+			_check(main.spectator_view.perspective_panels.w.visible and main.spectator_view.perspective_panels.b.visible, "spectator case keeps both filtered perspectives visible")
+			_check(not main.hud.game_ui.visible and main.presented_view.is_empty(), "spectator case exposes no player interaction surface")
 		"wide_black":
 			_check(str(main.presented_view.get("color", "")) == "b", "wide case presents Black's filtered view")
 			var engine = EngineScript.new()
@@ -178,7 +201,8 @@ func _check_semantics(main, case_name: String) -> void:
 		var deathmatch_rect: Rect2 = main.hud.deathmatch_panel.get_global_rect()
 		var deathmatch_viewport: Vector2 = root.get_visible_rect().size
 		_check(deathmatch_rect.position.x >= 0.0 and deathmatch_rect.position.y >= 0.0 and deathmatch_rect.end.x <= deathmatch_viewport.x and deathmatch_rect.end.y <= deathmatch_viewport.y, "200%% deathmatch stays inside viewport: panel=%s viewport=%s" % [deathmatch_rect, deathmatch_viewport])
-	_check(not main.presented_view.is_empty(), "%s case has a filtered presentation view" % case_name)
+	if case_name != "spectator":
+		_check(not main.presented_view.is_empty(), "%s case has a filtered presentation view" % case_name)
 
 
 func _image_stats(source: Image) -> Dictionary:

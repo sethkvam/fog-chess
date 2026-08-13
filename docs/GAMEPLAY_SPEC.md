@@ -10,10 +10,15 @@ The authoritative rules are orthodox chess plus the aligned dungeon floor. When 
 
 Orthodox check/checkmate/stalemate, castling through unattacked squares, repetition, and the fifty-move rule remain authoritative. A king may use the dungeon; the combined match layer evaluates check and legal replies across both floors. Because even a lone king can descend and win a deathmatch, orthodox bare-king and minor-piece inventories are not dead positions in this variant and retain winning material for timeout adjudication. Match actions also cover draw offers, resignation, exact fractional clock accumulation, reconnect grace, first-terminal clock/disconnect adjudication, and rematches.
 
+During remote ENet or Steam play, a player waiting on the opponent may optionally open the client-only Duck Break shooting game. Its targets, score, timing, input, and lifecycle are local presentation state: the game closes as soon as the local chess turn begins and cannot affect authoritative rules, clocks, protocol, history, or outcomes. Hot-seat omits it because only the active player owns the shared screen.
+
+A Steam lobby also admits authenticated, read-only spectators after the two durable player slots. A spectator receives two separately constructed `PlayerView` snapshots and displays White's and Black's fog perspectives side by side. Combining those two deliberately disclosed perspectives is allowed; receiving the authoritative surface or dungeon board is not. Spectators never participate in ready state, clocks, disconnect adjudication, actions, draws, resignation, or rematches.
+
 ## Project structure
 
 ```text
 src/core/          ChessEngine, DungeonRules, DeathmatchRules, FogVisibility, FilteredView
+src/minigame/      Pure client-only DuckBreakRules
 src/match/         Authoritative MatchController
 src/network/       shared protocol, transport session, Steam lobby adapter
 src/presentation/  3D board, pieces, fog and camera
@@ -29,7 +34,8 @@ The deep modules and their interfaces are:
 - `FilteredView`: `for_player(match, color)` and `presentation_candidates(view, square)`. It is the disclosure seam.
 - `DungeonRules`: `new_state`, `descend`, `move_piece`, `ascend`, `legal_moves`, and `projection`. It owns lower-floor geometry, entry balance, ascent, and safe dungeon projection.
 - `DeathmatchRules`: `begin`, `tick`, `strike`, `cancel`, and `projection`. It owns authoritative timing, attempts, modifiers, and immutable clash resolution.
-- `MatchController`: `configure`, `handle_action`, `tick(delta_ms: float)`, and `view_for`. It owns complete state, sequencing, fractional authoritative clocks with integer snapshots, lifecycle, and reconnect state.
+- `DuckBreakRules`: `new_state`, `tick`, `shoot`, and `summary`. It owns deterministic local target, scoring, ammunition, and reload behavior without importing chess or networking modules.
+- `MatchController`: `configure`, `handle_action`, `tick(delta_ms: float)`, `view_for`, and `spectator_view`. It owns complete state, sequencing, fractional authoritative clocks with integer snapshots, lifecycle, and reconnect state. `spectator_view` composes two ordinary filtered views; it does not expose an observer state.
 - `NetworkSession`: swaps ENet and Steam peer adapters under one set of reliable RPC messages.
 
 ## Data models
@@ -55,21 +61,26 @@ PlayerView = {
   match_id, phase, color, turn, visible_squares,
   pieces, dungeon, deathmatch, clocks, status, history, result
 }
+
+SpectatorView = {
+  role: "spectator", match_id, phase, turn, result,
+  perspectives: {w: PlayerView, b: PlayerView}
+}
 ```
 
 ## GodotSteam integration
 
-GodotSteam initializes Steamworks and creates a private lobby with two slots. The host publishes `game=fog_chess` and protocol `version=2` before making the lobby joinable. The host is the lobby owner and creates `SteamMultiplayerPeer.create_host(0, [])`. An invitee validates that metadata, joins through the Steam overlay, the `game_lobby_join_requested` callback, or the launch command line, then connects with `create_client(Steam.getLobbyOwner(lobby_id), 0, [])`. Guest slots bind to the authenticated Steam identity derived by `SteamMultiplayerPeer`; action packets cannot claim a Steam identity. Local ENet deliberately uses a separate development-only reconnect token. Request IDs and cancellation tracking prevent late create/join callbacks from reviving an abandoned session. `SteamMultiplayerPeer` is loaded dynamically so the same project opens and runs without the extension. The production App ID and compatible GodotSteam 4.x/Steam MultiplayerPeer binaries are supplied at packaging time.
+GodotSteam initializes Steamworks and creates a private ten-member lobby: one host, one opponent, and up to eight spectators. The host publishes `game=fog_chess` and protocol `version=3` before making the lobby joinable. The host is the lobby owner and creates `SteamMultiplayerPeer.create_host(0, [])`. An invitee validates that metadata, joins through the Steam overlay, the `game_lobby_join_requested` callback, or the launch command line, then connects with `create_client(Steam.getLobbyOwner(lobby_id), 0, [])`. The bounded hello requests `auto`, `player`, or `spectator`; `auto` claims the guest slot when available and otherwise spectates. Every role binds to the authenticated Steam identity derived by `SteamMultiplayerPeer`; action packets cannot claim a Steam identity. Local ENet deliberately remains two-player and uses a separate development-only reconnect token. Request IDs and cancellation tracking prevent late create/join callbacks from reviving an abandoned session. `SteamMultiplayerPeer` is loaded dynamically so the same project opens and runs without the extension. The production App ID and compatible GodotSteam 4.x/Steam MultiplayerPeer binaries are supplied at packaging time.
 
 ## Message design
 
 All client actions use reliable ordered RPC packets:
 
 ```json
-{"v":2,"match_id":"...","sequence":4,"action_id":"...","type":"move","payload":{"from":12,"to":28,"promotion":"Q"}}
+{"v":3,"match_id":"...","sequence":4,"action_id":"...","type":"move","payload":{"from":12,"to":28,"promotion":"Q"}}
 ```
 
-Only the host accepts actions. Version 2 adds bounded `descend`, `dungeon_move`, `ascend`, and empty-payload `deathmatch_strike` actions. Packets are limited to 4 KiB and validated against exact top-level and action-specific payload shapes before dispatch. Deathmatch accuracy is calculated from authority time; clients cannot submit scores. The host binds Steam peers to transport-authenticated identity (or a clearly development-only ENet token), rejects mismatched match IDs, duplicate/delayed sequences, wrong turns, and invalid phase transitions, then emits a separately filtered `PlayerView` to each peer. Remote failures remain generic. No complete-state replication or generic scene synchronization is used.
+Only the host accepts actions. Version 3 adds bounded Steam role negotiation to the existing `descend`, `dungeon_move`, `ascend`, and empty-payload `deathmatch_strike` protocol. Packets are limited to 4 KiB and validated against exact top-level and action-specific payload shapes before dispatch. Deathmatch accuracy is calculated from authority time; clients cannot submit scores. The host binds Steam peers to transport-authenticated identity (or a clearly development-only ENet token), rejects spectator actions, mismatched match IDs, duplicate/delayed sequences, wrong turns, and invalid phase transitions, then emits a separately filtered `PlayerView` to each player and a dual filtered `SpectatorView` to each spectator. Remote failures remain generic. No complete-state replication or generic scene synchronization is used.
 
 ## Hidden-information controls
 
@@ -80,6 +91,8 @@ Only the host accepts actions. Version 2 adds bounded `descend`, `dungeon_move`,
 - Dungeon projections contain every friendly lower-floor piece and only currently visible enemies. Opponent counts, origins, hidden pieces, authoritative lower boards, and deathmatch survivor instructions are never serialized.
 - Network tests recursively scan snapshots for hidden square indices, hidden piece codes, FEN, internal history, and server-only fields.
 - Hot-seat presentation holds the incoming filtered snapshot outside the rendered and accessible UI tree until explicit reveal; board orientation, live status, focus, history, and move audio derive only from the last revealed view.
+- Duck Break receives one local Boolean availability decision rather than a chess snapshot. No target, seed, score, or timing field enters `PlayerView`, protocol messages, authoritative state, replay history, or match results.
+- `SpectatorView.perspectives.w` and `.b` are freshly built through `view_for` and tested for equality with the corresponding player snapshots. Spectator transport state contains identities and peer IDs only; it never receives `board_state`, authoritative dungeon state, FEN, position history, or unfiltered events.
 
 ## Milestones
 
@@ -88,8 +101,8 @@ Only the host accepts actions. Version 2 adds bounded `descend`, `dungeon_move`,
 3. Match lifecycle, clocks, replay protection and reconnection.
 4. Functional 3D board, input, fog, camera and accessible HUD.
 5. Shared ENet local-pair flow, then the GodotSteam peer adapter.
-6. Packaging, two-account Steam certification and presentation polish.
+6. Packaging, three-account Steam player/spectator certification and presentation polish.
 
 ## Testing plan
 
-`scripts/validate.sh` is the canonical local/CI entry point. It covers rules and fog disclosure, exact clocks, presentation privacy, settings, input, responsive layout, teardown, bounded protocol/Steam lifecycle seams, main-scene smoke, and a readiness-driven three-process ENet reconnect/security exchange on a dynamic port. The macOS renderer-pinned golden suite is `scripts/capture_visual_baselines.sh --check`; deterministic state/performance soak is opt-in through `FOG_VALIDATE_EXTENDED=1`. Steam lobby/invite behavior still requires compatible packaged extensions, two Steam accounts, and a configured App ID. Those external gates are in `docs/RELEASE_READINESS.md`.
+`scripts/validate.sh` is the canonical local/CI entry point. It covers rules and fog disclosure, dual-projection spectator privacy, exact clocks, Duck Break's pure rules and waiting-only UI lifecycle, spectator side-by-side presentation, settings, input, responsive layout, teardown, bounded protocol/Steam lifecycle seams, main-scene smoke, and a readiness-driven three-process ENet reconnect/security exchange on a dynamic port. The macOS renderer-pinned golden suite is `scripts/capture_visual_baselines.sh --check`; deterministic state/performance soak is opt-in through `FOG_VALIDATE_EXTENDED=1`. Steam lobby/invite behavior still requires compatible packaged extensions, three Steam accounts, and a configured App ID. Those external gates are in `docs/RELEASE_READINESS.md`.

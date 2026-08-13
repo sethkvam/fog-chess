@@ -1,8 +1,9 @@
 class_name MessageProtocol
 extends RefCounted
 
-const VERSION := 2
+const VERSION := 3
 const ACTION_TYPES := ["hello", "ready", "move", "descend", "dungeon_move", "ascend", "deathmatch_strike", "offer_draw", "accept_draw", "decline_draw", "resign", "rematch"]
+const HELLO_ROLES := ["auto", "player", "spectator"]
 const MAX_PACKET_BYTES := 4096
 const MAX_IDENTIFIER_BYTES := 128
 const MAX_SEQUENCE := 2147483647
@@ -92,10 +93,14 @@ static func _validate_payload(type: String, payload: Dictionary) -> bool:
 		"hello":
 			if payload.is_empty():
 				return true
-			if payload.size() != 1 or not payload.has("token") or not payload.token is String:
+			if payload.size() != 1:
 				return false
-			var token: String = payload.token
-			return not token.is_empty() and token.to_utf8_buffer().size() <= MAX_IDENTIFIER_BYTES
+			if payload.has("token") and payload.token is String:
+				var token: String = payload.token
+				return not token.is_empty() and token.to_utf8_buffer().size() <= MAX_IDENTIFIER_BYTES
+			if payload.has("role") and payload.role is String:
+				return payload.role in HELLO_ROLES
+			return false
 		"move":
 			if payload.size() < 2 or payload.size() > 3:
 				return false

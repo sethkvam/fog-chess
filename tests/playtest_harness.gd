@@ -26,6 +26,8 @@ func _ready() -> void:
 	_test_clock_refresh_preserves_selection()
 	_test_keyboard_focus_description()
 	await _test_pointer_input_routes_to_board()
+	_test_spectator_integration()
+	await _test_remote_waiting_game_lifecycle()
 	await _test_return_to_menu()
 	_finish()
 
@@ -181,6 +183,48 @@ func _mouse_button(position: Vector2, pressed: bool) -> InputEventMouseButton:
 	event.button_index = MOUSE_BUTTON_LEFT
 	event.pressed = pressed
 	return event
+
+
+func _test_spectator_integration() -> void:
+	main.session.start_hotseat({"base_ms": 10 * 60 * 1000})
+	var spectator_snapshot: Dictionary = main.session.controller.spectator_view()
+	spectator_snapshot.spectator_count = 1
+	main._on_view_updated(spectator_snapshot)
+	_check(main.spectator_view.is_visible(), "spectator snapshot opens the opaque side-by-side presentation")
+	_check(not main.hud.game_ui.visible and not main.hud.menu_panel.visible, "spectator mode removes player controls and menu from visual and accessibility navigation")
+	_check(main.presented_view.is_empty() and not main._can_interact(), "spectator mode keeps player interaction state empty")
+	_check(main.spectator_view.piece_at("w", engine.square("e1")) == "wK", "spectator integration renders the White filtered perspective")
+	_check(main.spectator_view.piece_at("b", engine.square("e8")) == "bK", "spectator integration renders the Black filtered perspective")
+	main.spectator_view.main_menu_button.pressed.emit()
+	_check(main.session.mode == "idle" and not main.spectator_view.is_visible(), "spectator Main menu tears down the session and clears its snapshots")
+	_check(main.hud.in_menu and main.hud.menu_panel.visible, "leaving spectator mode restores the safe mode-selection menu")
+
+
+func _test_remote_waiting_game_lifecycle() -> void:
+	main.session.start_hotseat({"base_ms": 10 * 60 * 1000})
+	main.hud.reveal_handoff()
+	var waiting_view: Dictionary = main.presented_view.duplicate(true)
+	waiting_view.turn = "b"
+	main._apply_presented_view(waiting_view)
+	_check(not main.hud.duck_break_button.visible, "hot-seat never offers the waiting game on the active shared device")
+	main.session.mode = "enet_host"
+	main._apply_presented_view(waiting_view)
+	_check(main.hud.duck_break_button.visible, "remote player receives Duck Break only while waiting for the opponent")
+	_check(not waiting_view.has("duck_break") and not main.session.current_view.has("duck_break"), "waiting game state is absent from filtered and network player views")
+	var chess_state_before := JSON.stringify(main.session.controller.board_state)
+	main.hud.duck_break.open()
+	await get_tree().process_frame
+	_check(main.hud.is_duck_break_visible() and main.hud.has_blocking_dialog(), "open waiting game blocks chessboard interaction")
+	_check(JSON.stringify(main.session.controller.board_state) == chess_state_before, "opening the local waiting game does not mutate authoritative chess state")
+	var duel_view: Dictionary = waiting_view.duplicate(true)
+	duel_view.deathmatch = {"active": true}
+	main._apply_presented_view(duel_view)
+	_check(not main.hud.duck_break_button.visible and not main.hud.is_duck_break_visible(), "deathmatch participation preempts the waiting game")
+	var own_turn_view: Dictionary = waiting_view.duplicate(true)
+	own_turn_view.turn = "w"
+	main._apply_presented_view(own_turn_view)
+	_check(not main.hud.duck_break_button.visible and not main.hud.is_duck_break_visible(), "local turn arrival closes and removes the waiting game immediately")
+	_check(main._can_interact(), "chessboard interaction resumes when the local turn arrives")
 
 
 func _test_return_to_menu() -> void:

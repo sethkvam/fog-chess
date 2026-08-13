@@ -2,6 +2,7 @@ class_name MatchController
 extends RefCounted
 
 const CLOCK_EPSILON_MS := 0.000001
+const PROTOCOL_VERSION := 3
 
 var engine = preload("res://src/core/chess_engine.gd").new()
 var fog = preload("res://src/core/fog_visibility.gd").new()
@@ -56,7 +57,7 @@ func configure(host_id: String, guest_id: String, options: Dictionary = {}) -> v
 func handle_action(player_id: String, message: Dictionary) -> Dictionary:
 	if not players.has(player_id):
 		return _error("unauthorized", "Request rejected")
-	if int(message.get("v", 0)) != 2:
+	if int(message.get("v", 0)) != PROTOCOL_VERSION:
 		return _error("version", "Request rejected")
 	var supplied_match := str(message.get("match_id", ""))
 	if supplied_match != match_id:
@@ -191,6 +192,27 @@ func view_for(player_id: String) -> Dictionary:
 		"in_check": _is_color_in_check(players[player_id].color)
 	}
 	return filter.for_player(board_state, players[player_id].color, metadata)
+
+
+## Builds the spectator payload from the same disclosure seam used for players.
+## There is deliberately no authoritative observer view: each subtree must stay
+## byte-for-byte equivalent to what that color's player can receive.
+func spectator_view() -> Dictionary:
+	var white_player := player_for_color("w")
+	var black_player := player_for_color("b")
+	if white_player.is_empty() or black_player.is_empty():
+		return {}
+	return {
+		"role": "spectator",
+		"match_id": match_id,
+		"phase": phase,
+		"turn": str(board_state.get("turn", "")),
+		"result": result.duplicate(true),
+		"perspectives": {
+			"w": view_for(white_player),
+			"b": view_for(black_player)
+		}
+	}
 
 
 func presentable_moves(player_id: String, origin: int) -> Array[int]:
