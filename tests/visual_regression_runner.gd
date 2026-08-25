@@ -117,7 +117,6 @@ func _configure_case(main, case_name: String) -> void:
 			main.session.controller.dungeon_state.open = true
 			main.session.controller.dungeon_state.board[engine.square("e5")] = "wQ"
 			main.session.controller.dungeon_state.board[engine.square("a8")] = "bP"
-			main.session.controller._sync_variant_key()
 			main.session._emit_hotseat_view()
 			main.session.send_action("ascend", {"to": engine.square("e5")})
 			# Freeze both authority time and the client-side marker tween so this

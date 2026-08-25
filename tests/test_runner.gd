@@ -21,6 +21,7 @@ func _init() -> void:
 	_test_vision_geometry()
 	_test_filtered_views()
 	_test_match_controller()
+	_test_match_cross_floor_gates_and_failure_atomicity()
 	_test_spectator_views()
 	_test_match_dungeon_turn_economy_and_filtering()
 	_test_match_dungeon_ascent_and_king_shelter()
@@ -269,6 +270,45 @@ func _test_match_controller() -> void:
 	_equal(match_controller.phase, "lobby", "two rematch requests return to lobby")
 
 
+func _test_match_cross_floor_gates_and_failure_atomicity() -> void:
+	var dungeon_checked = _start_match(1000, 100)
+	dungeon_checked.board_state = engine.from_fen("4k3/8/8/8/8/8/8/1N6 w - - 0 1")
+	dungeon_checked.board_state.sheltered_kings.w = true
+	dungeon_checked.dungeon_state = dungeon_checked.dungeon_rules.new_state()
+	dungeon_checked.dungeon_state.open = true
+	dungeon_checked.dungeon_state.board[engine.square("e1")] = "wK"
+	dungeon_checked.dungeon_state.board[engine.square("e8")] = "bR"
+	var dungeon_checked_before := _authority_snapshot(dungeon_checked)
+	var rejected_surface: Dictionary = dungeon_checked.handle_action("host", _action("move", 2, {"from": engine.square("b1"), "to": engine.square("a3")}, dungeon_checked.match_id))
+	_true(not rejected_surface.ok, "surface move is rejected while the king is checked below")
+	_equal(rejected_surface.error, "Move rejected", "cross-floor surface rejection exposes no hidden reason")
+	_equal(_authority_snapshot(dungeon_checked), dungeon_checked_before, "rejected surface move leaves authoritative gameplay state unchanged")
+
+	var surface_checked = _start_match(1000, 100)
+	surface_checked.board_state = engine.from_fen("4k3/8/8/8/8/4r3/8/4K3 w - - 0 1")
+	surface_checked.dungeon_state = surface_checked.dungeon_rules.new_state()
+	surface_checked.dungeon_state.open = true
+	surface_checked.dungeon_state.board[engine.square("e4")] = "wN"
+	surface_checked.dungeon_state.board[engine.square("a8")] = "bR"
+	var surface_checked_before := _authority_snapshot(surface_checked)
+	var rejected_dungeon: Dictionary = surface_checked.handle_action("host", _action("dungeon_move", 2, {"from": engine.square("e4"), "to": engine.square("f6")}, surface_checked.match_id))
+	_true(not rejected_dungeon.ok, "dungeon move is rejected while the surface king is checked")
+	_equal(rejected_dungeon.error, "Move rejected", "cross-floor dungeon rejection exposes no hidden reason")
+	_equal(_authority_snapshot(surface_checked), surface_checked_before, "rejected dungeon move leaves authoritative gameplay state unchanged")
+
+	var rejected_candidate = _start_match(1000, 100)
+	rejected_candidate.board_state = engine.from_fen("4r2k/8/8/8/8/8/P7/4K3 w - - 0 1")
+	rejected_candidate.dungeon_state = rejected_candidate.dungeon_rules.new_state()
+	rejected_candidate.draw_offer = "guest"
+	rejected_candidate._pending_free_zeroing.w = true
+	rejected_candidate.events.append({"action": "fixture"})
+	var rejected_candidate_before := _authority_snapshot(rejected_candidate)
+	var rejected_descent: Dictionary = rejected_candidate.handle_action("host", _action("descend", 2, {"from": engine.square("a2")}, rejected_candidate.match_id))
+	_true(not rejected_descent.ok, "successful floor-rule candidate is rejected when combined check remains")
+	_equal(rejected_descent.error, "Move rejected", "post-candidate rejection exposes no hidden reason")
+	_equal(_authority_snapshot(rejected_candidate), rejected_candidate_before, "combined rejection preserves boards, history, clocks, events, draw state, turn, and pending counters")
+
+
 func _test_spectator_views() -> void:
 	var match_controller = load("res://src/match/match_controller.gd").new()
 	match_controller.configure("black-host", "white-guest", {"white_player": "white-guest"})
@@ -328,18 +368,44 @@ func _assert_spectator_snapshot(match_controller, snapshot: Dictionary, label: S
 
 
 func _test_match_dungeon_turn_economy_and_filtering() -> void:
-	var match_controller = _start_match(0)
+	var match_controller = _start_match(1000, 100)
+	match_controller.board_state.halfmove = 12
+	match_controller.board_state.en_passant = engine.square("e3")
+	match_controller.dungeon_state.en_passant = engine.square("d6")
 	var white_first := _action("descend", 2, {"from": engine.square("e2")}, match_controller.match_id)
-	_true(match_controller.handle_action("host", white_first).ok, "first white descent opens dungeon")
+	var white_response: Dictionary = match_controller.handle_action("host", white_first)
+	_true(white_response.ok, "first white descent opens dungeon")
+	_equal(white_response.event, match_controller.events.back(), "paid descent returns the stored enriched event")
+	_true(white_response.event.has("visible_before") and white_response.event.has("visible_after"), "paid descent response preserves visibility snapshots")
 	_equal(match_controller.board_state.turn, "b", "equal-count descent consumes opener turn")
 	_equal(match_controller.dungeon_state.board[engine.square("e2")], "wP", "descent places aligned pawn below")
 	_equal(match_controller.board_state.board[engine.square("e2")], "", "descent removes surface pawn")
+	_equal(match_controller.board_state.position_history.size(), 2, "paid descent appends combined position history")
+	_equal(match_controller.clocks.w, 1100, "paid descent awards the mover increment")
+	_equal(match_controller.board_state.halfmove, 0, "paid pawn descent resets the halfmove clock")
+	_equal(match_controller.board_state.en_passant, -1, "paid descent expires surface en passant")
+	_equal(match_controller.dungeon_state.en_passant, -1, "paid descent expires dungeon en passant")
 
+	match_controller.board_state.halfmove = 17
+	match_controller.board_state.en_passant = engine.square("a6")
+	match_controller.dungeon_state.en_passant = engine.square("d6")
 	var black_free := _action("descend", 2, {"from": engine.square("e7")}, match_controller.match_id)
 	_true(match_controller.handle_action("guest", black_free).ok, "trailing black descent succeeds")
 	_equal(match_controller.board_state.turn, "b", "trailing descent is free and keeps turn")
+	_equal(match_controller.board_state.position_history.size(), 2, "free descent does not append position history")
+	_equal(match_controller.clocks.b, 1000, "free descent does not award an increment")
+	_equal(match_controller.board_state.halfmove, 17, "free descent defers the halfmove reset")
+	_equal(match_controller.board_state.en_passant, engine.square("a6"), "free descent preserves surface en passant until turn completion")
+	_equal(match_controller.dungeon_state.en_passant, engine.square("d6"), "free descent preserves dungeon en passant until turn completion")
+	_true(bool(match_controller._pending_free_zeroing.b), "free pawn descent defers halfmove zeroing until turn completion")
 	_true(match_controller.handle_action("guest", _action("dungeon_move", 3, {"from": engine.square("e7"), "to": engine.square("e5"), "promotion": "Q"}, match_controller.match_id)).ok, "black pawn uses orthodox dungeon double-step")
 	_equal(match_controller.board_state.turn, "w", "dungeon move consumes turn")
+	_equal(match_controller.board_state.position_history.size(), 3, "turn-consuming dungeon move appends combined history")
+	_equal(match_controller.clocks.b, 1100, "turn-consuming dungeon move awards the increment")
+	_equal(match_controller.board_state.halfmove, 0, "turn completion applies the deferred free-descent halfmove reset")
+	_equal(match_controller.board_state.en_passant, -1, "turn-consuming dungeon move expires surface en passant")
+	_equal(match_controller.dungeon_state.en_passant, engine.square("e6"), "dungeon double-step records canonical dungeon en passant")
+	_true(not bool(match_controller._pending_free_zeroing.b), "completed turn consumes pending free-action halfmove zeroing")
 	_true(match_controller.handle_action("host", _action("dungeon_move", 3, {"from": engine.square("e2"), "to": engine.square("e4"), "promotion": "Q"}, match_controller.match_id)).ok, "white pawn traverses dungeon normally")
 	_true(match_controller.handle_action("guest", _action("descend", 4, {"from": engine.square("d7")}, match_controller.match_id)).ok, "next equal-count descent starts another paid round")
 	_equal(match_controller.board_state.turn, "w", "second black descent consumes turn")
@@ -362,20 +428,8 @@ func _test_match_dungeon_turn_economy_and_filtering() -> void:
 	free_terminal.dungeon_state.board[engine.square("a4")] = "wP"
 	free_terminal.dungeon_state.board[engine.square("a7")] = "wP"
 	free_terminal.dungeon_state.board[engine.square("a8")] = "bP"
-	free_terminal._sync_variant_key()
 	_true(free_terminal.handle_action("guest", _action("descend", 2, {"from": engine.square("a5")}, free_terminal.match_id)).ok, "trailing player may take their only free descent")
 	_equal(free_terminal.result.reason, "stalemate", "free descent immediately adjudicates when it leaves no turn-consuming continuation")
-
-	var cross_floor_ep = _start_match(0)
-	cross_floor_ep.board_state = engine.from_fen("8/8/8/8/3pP3/8/8/7K b - e3 0 1")
-	cross_floor_ep.board_state.sheltered_kings.b = true
-	cross_floor_ep.dungeon_state = cross_floor_ep.dungeon_rules.new_state()
-	cross_floor_ep.dungeon_state.open = true
-	cross_floor_ep.dungeon_state.board[engine.square("a1")] = "bK"
-	cross_floor_ep.dungeon_state.board[engine.square("a8")] = "wR"
-	cross_floor_ep._sync_variant_key()
-	_true(engine.position_key(cross_floor_ep.board_state).contains(" e3"), "surface-only identity sees geometrically legal en passant")
-	_true(not cross_floor_ep._combined_position_key().contains(" e3"), "combined identity omits surface en passant that cannot answer lower-floor check")
 
 
 func _test_match_dungeon_ascent_and_king_shelter() -> void:
@@ -385,7 +439,6 @@ func _test_match_dungeon_ascent_and_king_shelter() -> void:
 	ascent.dungeon_state.open = true
 	ascent.dungeon_state.board[engine.square("e5")] = "wN"
 	ascent.dungeon_state.board[engine.square("a8")] = "bR"
-	ascent._sync_variant_key()
 	_true(ascent.handle_action("host", _action("ascend", 2, {"to": engine.square("e5")}, ascent.match_id)).ok, "empty opponent-half ascent succeeds through match authority")
 	_equal(ascent.board_state.board[engine.square("e5")], "wN", "ascended piece appears on aligned surface square")
 	_equal(ascent.dungeon_state.board[engine.square("e5")], "", "ascended piece leaves dungeon")
@@ -396,7 +449,7 @@ func _test_match_dungeon_ascent_and_king_shelter() -> void:
 	_equal(king_match.board_state.board[engine.square("e1")], "", "surface king is removed while underground")
 	_equal(king_match.dungeon_state.board[engine.square("e1")], "wK", "king exists on lower floor")
 	_true(bool(king_match.board_state.sheltered_kings.w), "surface legality records sheltered dungeon king")
-	_true(not king_match._is_color_in_check("w"), "sheltered king is not treated as captured")
+	_true(not bool(king_match.view_for("host").in_check), "sheltered king is not treated as captured")
 
 
 func _test_match_deathmatch_resolution_and_timeout() -> void:
@@ -404,6 +457,7 @@ func _test_match_deathmatch_resolution_and_timeout() -> void:
 	_true(duel.handle_action("host", _action("ascend", 2, {"to": engine.square("e5")}, duel.match_id)).ok, "occupied ascent starts authoritative deathmatch")
 	_true(duel.deathmatch_state.active, "deathmatch remains active across alternating inputs")
 	_equal(duel.board_state.turn, "b", "starting deathmatch consumes attacker chess turn")
+	var unresolved_position_key := str(duel.board_state.position_history.back())
 	var attacker_view: Dictionary = duel.view_for("host")
 	var defender_view: Dictionary = duel.view_for("guest")
 	_equal(attacker_view.deathmatch.own_contender, "Queen", "deathmatch reveals attacker's own contender label")
@@ -420,6 +474,12 @@ func _test_match_deathmatch_resolution_and_timeout() -> void:
 	_equal(duel.deathmatch_state.result.winner_role, "attacker", "more accurate queen attacker wins modified duel")
 	_equal(duel.board_state.board[engine.square("e5")], "wQ", "winning attacker replaces surface defender")
 	_equal(duel.dungeon_state.board[engine.square("e5")], "", "winning attacker leaves dungeon")
+	var resolved_adjudication: Dictionary = duel.adjudicator.adjudicate(
+		{"surface": duel.board_state, "dungeon": duel.dungeon_state},
+		{"position_history": duel.board_state.position_history, "unresolved_deathmatch": false}
+	)
+	_equal(duel.board_state.position_history.back(), resolved_adjudication.position_key, "deathmatch resolution rewrites the current turn with the resulting combined key")
+	_true(str(duel.board_state.position_history.back()) != unresolved_position_key, "resolved occupied ascent changes the stored combined identity")
 
 	var timeout = _deathmatch_ready_match()
 	timeout.dungeon_state.en_passant = engine.square("d6")
@@ -473,7 +533,6 @@ func _test_match_deathmatch_resolution_and_timeout() -> void:
 	protected_square.dungeon_state.open = true
 	protected_square.dungeon_state.board[engine.square("e5")] = "wK"
 	protected_square.dungeon_state.board[engine.square("a8")] = "bP"
-	protected_square._sync_variant_key()
 	var illegal_king_duel: Dictionary = protected_square.handle_action("host", _action("ascend", 2, {"to": engine.square("e5")}, protected_square.match_id))
 	_true(not illegal_king_duel.ok, "dungeon king cannot start a duel on a protected surface square")
 	_true(not bool(protected_square.deathmatch_state.get("active", false)), "illegal king ascent does not open a deathmatch")
@@ -520,6 +579,20 @@ func _test_timeout_results() -> void:
 	_equal(drawn_timeout.result.type, "win", "dungeon-capable bare king retains a possible deathmatch win on flag fall")
 	_equal(drawn_timeout.result.winner, "b", "variant timeout awards the surviving bare king")
 	_equal(drawn_timeout.result.reason, "timeout", "variant flag fall records timeout reason")
+	var dungeon_king_timeout = _start_match(25)
+	dungeon_king_timeout.board_state = engine.from_fen("8/8/8/8/8/8/8/4K3 w - - 0 1")
+	dungeon_king_timeout.board_state.sheltered_kings.b = true
+	dungeon_king_timeout.dungeon_state = dungeon_king_timeout.dungeon_rules.new_state()
+	dungeon_king_timeout.dungeon_state.open = true
+	dungeon_king_timeout.dungeon_state.board[engine.square("e8")] = "bK"
+	dungeon_king_timeout.tick(25.0)
+	_equal(dungeon_king_timeout.result.type, "win", "king located only in the dungeon retains timeout winning material")
+	_equal(dungeon_king_timeout.result.winner, "b", "dungeon-only surviving king wins when the opponent flags")
+	var absent_king_timeout = _start_match(25)
+	absent_king_timeout.board_state = engine.from_fen("8/8/8/8/8/8/8/4K3 w - - 0 1")
+	absent_king_timeout.dungeon_state = absent_king_timeout.dungeon_rules.new_state()
+	absent_king_timeout.tick(25.0)
+	_equal(absent_king_timeout.result.type, "draw", "color with no surviving king on either floor has no timeout winning material")
 	var minor_material: Dictionary = engine.from_fen("2b1k3/8/4b3/8/8/8/8/4K3 w - - 0 1")
 	_true(not engine.has_mating_material(minor_material, "b"), "bishops confined to one square color cannot mate under practical timeout rule")
 	minor_material = engine.from_fen("2b1k3/8/3b4/8/8/8/8/4K3 w - - 0 1")
@@ -670,6 +743,21 @@ func _perft(state: Dictionary, depth: int) -> int:
 	return nodes
 
 
+func _authority_snapshot(match_controller) -> Dictionary:
+	return {
+		"board_state": match_controller.board_state.duplicate(true),
+		"dungeon_state": match_controller.dungeon_state.duplicate(true),
+		"deathmatch_state": match_controller.deathmatch_state.duplicate(true),
+		"clocks": match_controller.clocks.duplicate(true),
+		"clock_remaining": match_controller._clock_remaining_ms.duplicate(true),
+		"events": match_controller.events.duplicate(true),
+		"draw_offer": match_controller.draw_offer,
+		"pending_free_zeroing": match_controller._pending_free_zeroing.duplicate(true),
+		"phase": match_controller.phase,
+		"result": match_controller.result.duplicate(true),
+	}
+
+
 func _action(type: String, sequence: int, payload: Dictionary = {}, match_id := "") -> Dictionary:
 	return {"v": 3, "match_id": match_id, "sequence": sequence, "action_id": "%s-%d" % [type, sequence], "type": type, "payload": payload}
 
@@ -689,7 +777,6 @@ func _deathmatch_ready_match():
 	match_controller.dungeon_state.open = true
 	match_controller.dungeon_state.board[engine.square("e5")] = "wQ"
 	match_controller.dungeon_state.board[engine.square("a8")] = "bP"
-	match_controller._sync_variant_key()
 	return match_controller
 
 

@@ -6,6 +6,8 @@ source "$(cd "$(dirname "$0")" && pwd)/godot_env.sh"
 runners=(
 	"test_runner:PASS: [0-9]+ assertions"
 	"dungeon_rules_runner:DUNGEON_RULES_PASS: [0-9]+ assertions"
+	"two_floor_adjudicator_runner:TWO_FLOOR_ADJUDICATOR_PASS: [0-9]+ assertions"
+	"two_floor_integration_runner:TWO_FLOOR_INTEGRATION_PASS: [0-9]+ assertions"
 	"deathmatch_rules_runner:DEATHMATCH_RULES_PASS: [0-9]+ assertions"
 	"duck_break_rules_runner:DUCK_BREAK_RULES_PASS: [0-9]+ assertions"
 )

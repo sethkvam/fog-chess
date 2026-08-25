@@ -9,6 +9,7 @@ var fog = preload("res://src/core/fog_visibility.gd").new()
 var filter = preload("res://src/core/filtered_view.gd").new()
 var dungeon_rules = preload("res://src/core/dungeon_rules.gd").new()
 var deathmatch_rules = preload("res://src/core/deathmatch_rules.gd").new()
+var adjudicator = preload("res://src/core/two_floor_adjudicator.gd").new()
 
 var match_id := ""
 var phase := "lobby"
@@ -170,6 +171,7 @@ func reconnect_player(player_id: String) -> bool:
 func view_for(player_id: String) -> Dictionary:
 	if not players.has(player_id):
 		return {}
+	var adjudication := _adjudication()
 	var public_players := {}
 	for id in players:
 		public_players[id] = {
@@ -189,7 +191,7 @@ func view_for(player_id: String) -> Dictionary:
 		"connection": "reconnecting" if not players[player_id].connected else "connected",
 		"dungeon_state": dungeon_state,
 		"deathmatch": deathmatch_rules.projection(deathmatch_state, players[player_id].color),
-		"in_check": _is_color_in_check(players[player_id].color)
+		"in_check": bool(adjudication.checks[players[player_id].color].combined)
 	}
 	return filter.for_player(board_state, players[player_id].color, metadata)
 
@@ -240,30 +242,34 @@ func _ready(player_id: String) -> Dictionary:
 
 
 func _move(player_id: String, payload: Dictionary) -> Dictionary:
-	if not _can_take_board_action(player_id) or dungeon_rules.is_in_check(dungeon_state, players[player_id].color):
+	if not _can_take_board_action(player_id) or not bool(_adjudication().permitted_move_floors.surface):
 		return _error("illegal", "Move rejected")
 	var before := board_state
 	var applied: Dictionary = engine.apply_move(board_state, payload)
 	if not applied.ok:
 		return _error("illegal", "Move rejected")
 	var moving_color: String = before.turn
+	var candidate_board: Dictionary = applied.state
+	var candidate_dungeon: Dictionary = dungeon_state.duplicate(true)
+	if bool(_pending_free_zeroing.get(moving_color, false)):
+		candidate_board.halfmove = 0
+	# A move on either floor expires the other floor's en-passant opportunity.
+	candidate_dungeon.en_passant = -1
+	var candidate_adjudication := _adjudication(candidate_board, candidate_dungeon, false)
+	if not candidate_board.position_history.is_empty():
+		candidate_board.position_history[candidate_board.position_history.size() - 1] = candidate_adjudication.position_key
+		candidate_adjudication = _adjudication(candidate_board, candidate_dungeon, false)
 	var event: Dictionary = applied.event.duplicate(true)
 	event.visible_before = {"w": _visible_array(before, "w"), "b": _visible_array(before, "b")}
-	board_state = applied.state
-	if bool(_pending_free_zeroing.get(moving_color, false)):
-		board_state.halfmove = 0
+	event.visible_after = {"w": _visible_array(candidate_board, "w"), "b": _visible_array(candidate_board, "b")}
+	board_state = candidate_board
+	dungeon_state = candidate_dungeon
 	_pending_free_zeroing[moving_color] = false
-	# A move on either floor expires the other floor's en-passant opportunity.
-	dungeon_state.en_passant = -1
-	_sync_variant_key()
-	if not board_state.position_history.is_empty():
-		board_state.position_history[board_state.position_history.size() - 1] = _combined_position_key()
-	event.visible_after = {"w": _visible_array(board_state, "w"), "b": _visible_array(board_state, "b")}
 	events.append(event)
 	if base_ms > 0:
 		_clock_remaining_ms[moving_color] = float(_clock_remaining_ms[moving_color]) + float(increment_ms)
 		_sync_public_clock(moving_color)
-	var combined_outcome := _combined_outcome()
+	var combined_outcome: Dictionary = candidate_adjudication.outcome
 	if combined_outcome.type != "active":
 		_end(combined_outcome)
 	draw_offer = ""
@@ -275,19 +281,17 @@ func _descend(player_id: String, payload: Dictionary) -> Dictionary:
 		return _error("illegal", "Move rejected")
 	var color: String = players[player_id].color
 	var before_board := board_state.duplicate(true)
-	var before_dungeon := dungeon_state.duplicate(true)
 	var result_action: Dictionary = dungeon_rules.descend(dungeon_state, board_state, color, int(payload.get("from", -1)))
-	return _accept_dungeon_action(result_action, color, before_board, before_dungeon, "descended")
+	return _accept_dungeon_action(result_action, color, before_board, "descended")
 
 
 func _dungeon_move(player_id: String, payload: Dictionary) -> Dictionary:
-	if not _can_take_board_action(player_id) or _surface_king_in_check(players[player_id].color):
+	if not _can_take_board_action(player_id) or not bool(_adjudication().permitted_move_floors.dungeon):
 		return _error("illegal", "Move rejected")
 	var color: String = players[player_id].color
 	var before_board := board_state.duplicate(true)
-	var before_dungeon := dungeon_state.duplicate(true)
 	var result_action: Dictionary = dungeon_rules.move_piece(dungeon_state, color, payload)
-	return _accept_dungeon_action(result_action, color, before_board, before_dungeon, "dungeon_moved")
+	return _accept_dungeon_action(result_action, color, before_board, "dungeon_moved")
 
 
 func _ascend(player_id: String, payload: Dictionary) -> Dictionary:
@@ -295,21 +299,26 @@ func _ascend(player_id: String, payload: Dictionary) -> Dictionary:
 		return _error("illegal", "Move rejected")
 	var color: String = players[player_id].color
 	var before_board := board_state.duplicate(true)
-	var before_dungeon := dungeon_state.duplicate(true)
 	var square := int(payload.get("to", -1))
 	var result_action: Dictionary = dungeon_rules.ascend(dungeon_state, board_state, color, square)
 	if str(result_action.get("code", "")) == "deathmatch_required":
-		# A minigame cannot leave a checked king unresolved between attempts.
-		if _is_color_in_check(color):
+		var action_contenders: Dictionary = result_action.get("contenders", {})
+		var contenders := {
+			"dungeon": str(action_contenders.get("dungeon", "")),
+			"surface": str(action_contenders.get("surface", "")),
+		}
+		var verdict: Dictionary = adjudicator.assess_occupied_ascent(
+			{"surface": board_state, "dungeon": dungeon_state},
+			{"color": color, "square": square, "contenders": contenders}
+		)
+		if not bool(verdict.allowed):
 			return _error("illegal", "Move rejected")
-		var contenders: Dictionary = result_action.get("contenders", {})
-		if not _can_start_deathmatch(color, contenders, square, true):
+		var defender_id := player_for_color(engine.opposite(color))
+		if defender_id.is_empty() or not bool(players[defender_id].connected):
 			return _error("illegal", "Move rejected")
 		var begun: Dictionary = deathmatch_rules.begin(color, str(contenders.get("dungeon", "")), str(contenders.get("surface", "")), square, hash("%s:%d:%d" % [match_id, events.size(), square]))
 		if not bool(begun.get("active", false)):
 			return _error("illegal", "Move rejected")
-		deathmatch_state = begun
-		_deathmatch_fraction_ms = 0.0
 		var event := {
 			"action": "deathmatch",
 			"floor": "dungeon",
@@ -319,9 +328,11 @@ func _ascend(player_id: String, payload: Dictionary) -> Dictionary:
 			"to": square,
 			"captured": ""
 		}
-		_complete_variant_turn(color, event, before_board)
+		_complete_variant_turn(color, event, before_board, board_state, dungeon_state, true)
+		deathmatch_state = begun
+		_deathmatch_fraction_ms = 0.0
 		return {"ok": true, "code": "deathmatch_started"}
-	return _accept_dungeon_action(result_action, color, before_board, before_dungeon, "ascended")
+	return _accept_dungeon_action(result_action, color, before_board, "ascended")
 
 
 func _deathmatch_strike(player_id: String) -> Dictionary:
@@ -341,55 +352,63 @@ func _deathmatch_strike(player_id: String) -> Dictionary:
 	return {"ok": true, "code": "deathmatch_struck"}
 
 
-func _accept_dungeon_action(action_result: Dictionary, color: String, before_board: Dictionary, before_dungeon: Dictionary, code: String) -> Dictionary:
+func _accept_dungeon_action(action_result: Dictionary, color: String, before_board: Dictionary, code: String) -> Dictionary:
 	if not bool(action_result.get("ok", false)):
 		return _error("illegal", "Move rejected")
-	dungeon_state = action_result.state
-	if action_result.has("board"):
-		board_state = action_result.board
-	if _is_color_in_check(color):
-		board_state = before_board
-		dungeon_state = before_dungeon
+	var candidate_board: Dictionary = action_result.get("board", board_state)
+	var candidate_dungeon: Dictionary = action_result.state
+	var candidate_adjudication := _adjudication(candidate_board, candidate_dungeon, false)
+	if bool(candidate_adjudication.checks[color].combined):
 		return _error("illegal", "Move rejected")
 	var event: Dictionary = action_result.get("event", {}).duplicate(true)
 	if bool(action_result.get("consumes_turn", true)):
-		_complete_variant_turn(color, event, before_board)
+		event = _complete_variant_turn(color, event, before_board, candidate_board, candidate_dungeon, false)
 	else:
-		_sync_variant_key()
+		var pending_free_zeroing := bool(_pending_free_zeroing.get(color, false))
 		if str(event.get("piece", "")).ends_with("P") or not str(event.get("captured", "")).is_empty():
-			_pending_free_zeroing[color] = true
+			pending_free_zeroing = true
 		event.hidden_from_opponent = true
+		board_state = candidate_board
+		dungeon_state = candidate_dungeon
+		_pending_free_zeroing[color] = pending_free_zeroing
 		events.append(event)
-		var free_action_outcome := _combined_outcome()
+		var free_action_outcome: Dictionary = candidate_adjudication.outcome
 		if str(free_action_outcome.get("type", "active")) != "active":
 			_end(free_action_outcome)
 	draw_offer = ""
 	return {"ok": true, "code": code, "event": event.duplicate(true)}
 
 
-func _complete_variant_turn(color: String, event: Dictionary, before_board: Dictionary) -> void:
-	event.visible_before = {"w": _visible_array(before_board, "w"), "b": _visible_array(before_board, "b")}
-	board_state.en_passant = -1
-	if str(event.get("action", "")) != "dungeon_move":
-		dungeon_state.en_passant = -1
-	var piece := str(event.get("piece", ""))
-	var captured := str(event.get("captured", ""))
-	board_state.halfmove = 0 if bool(_pending_free_zeroing.get(color, false)) or piece.ends_with("P") or not captured.is_empty() else int(board_state.halfmove) + 1
-	_pending_free_zeroing[color] = false
+func _complete_variant_turn(color: String, event: Dictionary, before_board: Dictionary, candidate_board: Dictionary, candidate_dungeon: Dictionary, unresolved_deathmatch: bool) -> Dictionary:
+	var next_board := candidate_board.duplicate(true)
+	var next_dungeon := candidate_dungeon.duplicate(true)
+	var next_event := event.duplicate(true)
+	next_event.visible_before = {"w": _visible_array(before_board, "w"), "b": _visible_array(before_board, "b")}
+	next_board.en_passant = -1
+	if str(next_event.get("action", "")) != "dungeon_move":
+		next_dungeon.en_passant = -1
+	var piece := str(next_event.get("piece", ""))
+	var captured := str(next_event.get("captured", ""))
+	next_board.halfmove = 0 if bool(_pending_free_zeroing.get(color, false)) or piece.ends_with("P") or not captured.is_empty() else int(next_board.halfmove) + 1
 	if color == "b":
-		board_state.fullmove = int(board_state.fullmove) + 1
-	board_state.turn = engine.opposite(color)
-	_sync_variant_key()
-	board_state.position_history.append(_combined_position_key())
-	event.visible_after = {"w": _visible_array(board_state, "w"), "b": _visible_array(board_state, "b")}
-	events.append(event)
+		next_board.fullmove = int(next_board.fullmove) + 1
+	next_board.turn = engine.opposite(color)
+	var next_adjudication := _adjudication(next_board, next_dungeon, unresolved_deathmatch)
+	next_board.position_history.append(next_adjudication.position_key)
+	next_adjudication = _adjudication(next_board, next_dungeon, unresolved_deathmatch)
+	next_event.visible_after = {"w": _visible_array(next_board, "w"), "b": _visible_array(next_board, "b")}
+	board_state = next_board
+	dungeon_state = next_dungeon
+	_pending_free_zeroing[color] = false
+	events.append(next_event)
 	if base_ms > 0:
 		_clock_remaining_ms[color] = float(_clock_remaining_ms[color]) + float(increment_ms)
 		_sync_public_clock(color)
 	draw_offer = ""
-	var next_outcome := _combined_outcome()
+	var next_outcome: Dictionary = next_adjudication.outcome
 	if next_outcome.type != "active":
 		_end(next_outcome)
+	return next_event
 
 
 func _resolve_deathmatch() -> void:
@@ -398,7 +417,7 @@ func _resolve_deathmatch() -> void:
 	var resolution: Dictionary = deathmatch_state.get("result", {})
 	var resolution_status := str(resolution.get("status", ""))
 	if resolution_status == "cancelled":
-		var cancelled_outcome := _combined_outcome()
+		var cancelled_outcome: Dictionary = _adjudication().outcome
 		if str(cancelled_outcome.get("type", "active")) != "active":
 			_end(cancelled_outcome)
 		return
@@ -412,24 +431,27 @@ func _resolve_deathmatch() -> void:
 	if square < 0 or square >= 64 or dungeon_state.board[square] != attacker_piece or board_state.board[square] != defender_piece:
 		return
 
-	dungeon_state.board[square] = ""
-	dungeon_state.en_passant = -1
+	var candidate_board := board_state.duplicate(true)
+	var candidate_dungeon := dungeon_state.duplicate(true)
+	candidate_dungeon.board[square] = ""
+	candidate_dungeon.en_passant = -1
 	var attacker_won := str(resolution.get("winner_role", "")) == "attacker"
 	if attacker_won:
-		board_state.board[square] = attacker_piece
-		_disable_surface_rook_right(defender_piece, square)
+		candidate_board.board[square] = attacker_piece
+		_disable_surface_rook_right(candidate_board, defender_piece, square)
 		if attacker_piece.ends_with("K"):
-			board_state.sheltered_kings[attacker_color] = false
+			candidate_board.sheltered_kings[attacker_color] = false
 	else:
 		# Defender holds the surface square; the defeated attacker is removed.
-		board_state.board[square] = defender_piece
+		candidate_board.board[square] = defender_piece
 		if attacker_piece.ends_with("K"):
-			board_state.sheltered_kings[attacker_color] = false
-	board_state.halfmove = 0
-	_sync_variant_key()
-	if not board_state.position_history.is_empty():
-		board_state.position_history[board_state.position_history.size() - 1] = _combined_position_key()
-	events.append({
+			candidate_board.sheltered_kings[attacker_color] = false
+	candidate_board.halfmove = 0
+	var candidate_adjudication := _adjudication(candidate_board, candidate_dungeon, false)
+	if not candidate_board.position_history.is_empty():
+		candidate_board.position_history[candidate_board.position_history.size() - 1] = candidate_adjudication.position_key
+		candidate_adjudication = _adjudication(candidate_board, candidate_dungeon, false)
+	var resolution_event := {
 		"action": "deathmatch_result",
 		"floor": "surface",
 		"color": str(resolution.get("winner_color", "")),
@@ -437,7 +459,10 @@ func _resolve_deathmatch() -> void:
 		"from": square,
 		"to": square,
 		"captured": defender_piece if attacker_won else attacker_piece
-	})
+	}
+	board_state = candidate_board
+	dungeon_state = candidate_dungeon
+	events.append(resolution_event)
 	if (attacker_won and defender_piece.ends_with("K")) or (not attacker_won and attacker_piece.ends_with("K")):
 		_end({
 			"type": "win",
@@ -445,19 +470,19 @@ func _resolve_deathmatch() -> void:
 			"reason": "deathmatch"
 		})
 		return
-	var next_outcome := _combined_outcome()
+	var next_outcome: Dictionary = candidate_adjudication.outcome
 	if next_outcome.type != "active":
 		_end(next_outcome)
 
 
-func _disable_surface_rook_right(captured_piece: String, square: int) -> void:
+func _disable_surface_rook_right(surface: Dictionary, captured_piece: String, square: int) -> void:
 	if not captured_piece.ends_with("R"):
 		return
 	match square:
-		0: board_state.castling.wQ = false
-		7: board_state.castling.wK = false
-		56: board_state.castling.bQ = false
-		63: board_state.castling.bK = false
+		0: surface.castling.wQ = false
+		7: surface.castling.wK = false
+		56: surface.castling.bQ = false
+		63: surface.castling.bK = false
 
 
 func _offer_draw(player_id: String) -> Dictionary:
@@ -509,7 +534,6 @@ func _reset_board() -> void:
 	rematch_requests.clear()
 	disconnected_remaining.clear()
 	result = {"type": "", "winner": "", "reason": ""}
-	_sync_variant_key()
 
 
 func _end(final_result: Dictionary) -> void:
@@ -523,7 +547,7 @@ func _end(final_result: Dictionary) -> void:
 
 func _end_timeout(flagging_color: String) -> void:
 	var winner := engine.opposite(flagging_color)
-	if _has_combined_mating_material(winner):
+	if bool(_adjudication().mating_material[winner]):
 		_end({"type": "win", "winner": winner, "reason": "timeout"})
 	else:
 		_end({"type": "draw", "winner": "", "reason": "timeout"})
@@ -558,126 +582,17 @@ func _can_take_board_action(player_id: String) -> bool:
 	)
 
 
-func _surface_king_in_check(color: String, surface: Dictionary = {}) -> bool:
-	var checked_state := board_state if surface.is_empty() else surface
-	return engine.is_in_check(checked_state, color)
-
-
-func _is_color_in_check(color: String, surface: Dictionary = {}, dungeon: Dictionary = {}) -> bool:
-	var checked_surface := board_state if surface.is_empty() else surface
-	var checked_dungeon := dungeon_state if dungeon.is_empty() else dungeon
-	return engine.is_in_check(checked_surface, color) or dungeon_rules.is_in_check(checked_dungeon, color)
-
-
-func _can_start_deathmatch(color: String, contenders: Dictionary, square: int, require_connected: bool) -> bool:
-	if require_connected:
-		var defender_id := player_for_color(engine.opposite(color))
-		if defender_id.is_empty() or not bool(players[defender_id].connected):
-			return false
-	var attacker_piece := str(contenders.get("dungeon", ""))
-	if not attacker_piece.ends_with("K"):
-		return true
-	# A king that wins the duel completes this move on the occupied surface
-	# square, so that possible decisive outcome must itself be legal.
-	var surfaced_king: Dictionary = board_state.duplicate(true)
-	surfaced_king.board[square] = attacker_piece
-	surfaced_king.sheltered_kings[color] = false
-	return not engine.is_in_check(surfaced_king, color)
-
-
-func _combined_outcome() -> Dictionary:
-	# The occupied ascent is one unresolved chess move until the duel resolves
-	# or cancels. Defer repetition, fifty-move and dead-position adjudication so
-	# no terminal rule can silently cancel a live minigame.
-	if bool(deathmatch_state.get("active", false)):
-		return {"type": "active", "winner": "", "reason": ""}
-	var color: String = board_state.turn
-	if not _has_any_legal_action(color):
-		if _is_color_in_check(color):
-			return {"type": "checkmate", "winner": engine.opposite(color), "reason": "checkmate"}
-		return {"type": "draw", "winner": "", "reason": "stalemate"}
-	if int(board_state.halfmove) >= 100:
-		return {"type": "draw", "winner": "", "reason": "fifty_move"}
-	var current_key := _combined_position_key()
-	var repetitions := 0
-	for key in board_state.position_history:
-		if key == current_key:
-			repetitions += 1
-	if repetitions >= 3:
-		return {"type": "draw", "winner": "", "reason": "threefold_repetition"}
-	if _has_combined_insufficient_material():
-		return {"type": "draw", "winner": "", "reason": "insufficient_material"}
-	return {"type": "active", "winner": "", "reason": ""}
-
-
-func _has_any_legal_action(color: String) -> bool:
-	if bool(deathmatch_state.get("active", false)):
-		return true
-	# Moving on one floor cannot answer check against a king on the other.
-	if not dungeon_rules.is_in_check(dungeon_state, color) and not engine.legal_moves(board_state).is_empty():
-		return true
-	if not engine.is_in_check(board_state, color) and not dungeon_rules.legal_moves(dungeon_state, color).is_empty():
-		return true
-	for square in range(64):
-		var piece: String = board_state.board[square]
-		if piece.is_empty() or piece[0] != color:
-			continue
-		var descended: Dictionary = dungeon_rules.descend(dungeon_state, board_state, color, square)
-		if bool(descended.get("ok", false)) and not _is_color_in_check(color, descended.board, descended.state):
-			return true
-	for square in range(64):
-		var lower_piece: String = dungeon_state.board[square]
-		if lower_piece.is_empty() or lower_piece[0] != color:
-			continue
-		var ascended: Dictionary = dungeon_rules.ascend(dungeon_state, board_state, color, square)
-		if bool(ascended.get("ok", false)) and not _is_color_in_check(color, ascended.board, ascended.state):
-			return true
-		if (
-			str(ascended.get("code", "")) == "deathmatch_required"
-			and not _is_color_in_check(color)
-			and _can_start_deathmatch(color, ascended.get("contenders", {}), square, false)
-		):
-			return true
-	return false
-
-
-func _has_combined_insufficient_material() -> bool:
-	# A lone king can descend and win an occupied-ascent deathmatch, so orthodox
-	# bare-king/minor-piece inventories are not dead positions in this variant.
-	return false
-
-
-func _has_combined_mating_material(color: String) -> bool:
-	# The timeout rule asks whether any legal sequence can win. A surviving king
-	# can do so through the dungeon deathmatch even without orthodox mating
-	# material, so every valid active player retains winning material.
-	for floor_board in [board_state.board, dungeon_state.board]:
-		for piece_value in floor_board:
-			if str(piece_value) == color + "K":
-				return true
-	return false
-
-
-func _sync_variant_key() -> void:
-	if dungeon_state.is_empty() or not bool(dungeon_state.get("open", false)):
-		board_state.variant_key = ""
-		return
-	var cells: Array[String] = []
-	for piece in dungeon_state.board:
-		cells.append(str(piece) if not str(piece).is_empty() else "--")
-	var side_to_move := str(board_state.get("turn", ""))
-	var canonical_dungeon_ep := -1 if engine.is_in_check(board_state, side_to_move) else dungeon_rules.canonical_en_passant(dungeon_state, side_to_move)
-	board_state.variant_key = "d:%s:%d" % [",".join(cells), canonical_dungeon_ep]
-
-
-func _combined_position_key() -> String:
-	var identity: Dictionary = board_state.duplicate(true)
-	# A surface move cannot answer check against a king below, so even a
-	# geometrically available surface en-passant capture is not a legal move for
-	# repetition identity in that combined position.
-	if dungeon_rules.is_in_check(dungeon_state, str(identity.get("turn", ""))):
-		identity.en_passant = -1
-	return engine.position_key(identity)
+func _adjudication(surface: Dictionary = {}, dungeon: Dictionary = {}, unresolved_deathmatch: Variant = null) -> Dictionary:
+	var surface_state := board_state if surface.is_empty() else surface
+	var dungeon_floor := dungeon_state if dungeon.is_empty() else dungeon
+	var unresolved := bool(deathmatch_state.get("active", false)) if unresolved_deathmatch == null else bool(unresolved_deathmatch)
+	return adjudicator.adjudicate(
+		{"surface": surface_state, "dungeon": dungeon_floor},
+		{
+			"position_history": surface_state.get("position_history", []),
+			"unresolved_deathmatch": unresolved,
+		}
+	)
 
 
 func _error(code: String, message: String) -> Dictionary:

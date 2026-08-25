@@ -243,15 +243,6 @@ func canonical_en_passant(dungeon: Dictionary, color: String) -> int:
 	return -1
 
 
-func has_legal_action(dungeon: Dictionary, surface_board: Dictionary, color: String) -> bool:
-	if not _valid_color(color) or not _valid_dungeon(dungeon):
-		return false
-	if not legal_moves(dungeon, color).is_empty():
-		return true
-	var counts := _piece_counts(dungeon.board)
-	return _can_descend(dungeon, surface_board, color, counts) or not _ascend_squares(dungeon, surface_board, color, counts).is_empty()
-
-
 func _can_descend(dungeon: Dictionary, surface_board: Dictionary, color: String, counts: Dictionary) -> bool:
 	if not _valid_surface_board(surface_board):
 		return false

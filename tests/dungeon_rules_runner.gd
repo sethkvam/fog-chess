@@ -17,7 +17,7 @@ func _init() -> void:
 	_test_dungeon_capture_balance_and_king_safety()
 	_test_ascend_rules_and_deathmatch_seam()
 	_test_projection_uses_normal_fog_without_leaks()
-	_test_combined_action_queries()
+	_test_legal_move_balance_filtering()
 	_finish()
 
 
@@ -259,12 +259,7 @@ func _test_projection_uses_normal_fog_without_leaks() -> void:
 	_equal(balanced, before, "projection arrays do not alias authoritative state")
 
 
-func _test_combined_action_queries() -> void:
-	var surface: Dictionary = engine.new_game()
-	var checked := _dungeon({"e1": "wK", "e8": "bR"})
-	_check(rules.has_legal_action(checked, surface, "w"), "checked dungeon king has legal resolving moves")
-	var immobile := _dungeon({"a1": "wK", "a2": "bR", "b2": "bQ"})
-	_check(not rules.has_legal_action(immobile, {}, "w"), "combined query reports no legal action without resolution or surface option")
+func _test_legal_move_balance_filtering() -> void:
 	var leading := _dungeon({"a1": "wR", "h1": "wN", "a8": "bR"})
 	var moves: Array[Dictionary] = rules.legal_moves(leading, "w")
 	_check(not _has_move(moves, engine.square("a1"), engine.square("a8")), "public legal moves filters captures that violate count balance")
